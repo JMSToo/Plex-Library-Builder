@@ -1495,7 +1495,7 @@ async function init(){
  torrents();setInterval(torrents,5000);
  try{const se=await api("/api/search_enabled");if(se.enabled)$("searchwrap").style.display="block"}catch(e){}
  renderSortHead();autos();setInterval(autos,3000);
- checkUpdate();setInterval(checkUpdate,6*3600*1000);
+ checkUpdate();setInterval(checkUpdate,10*60*1000);
 }
 let lastResults=[];
 async function doSearch(){
@@ -1570,14 +1570,15 @@ async function saveSettings(){
  }catch(e){$("s_msg").innerHTML=`<span class="warn">${esc(e.message)}</span>`}
 }
 async function checkUpdate(){
- try{const u=await api("/api/update/check");$("ver").textContent="v"+u.current;$("upd").style.display=u.available?"block":"none"}catch(e){}
+ try{const u=await api("/api/update/check");if(window._ver&&window._ver!=u.current){location.reload();return}window._ver=u.current;$("ver").textContent="v"+u.current;$("upd").style.display=u.available?"block":"none"}catch(e){}
 }
 async function doUpdate(){
  if(!confirm("Install the update now? The app restarts itself (takes ~20 seconds). Your settings and password are kept."))return;
  $("upd").textContent="Updating...";
- try{await api("/api/update/apply",{method:"POST"});$("upd").textContent="Restarting...";
-  const t=setInterval(async()=>{try{await fetch("/api/config");clearInterval(t);location.reload()}catch(e){}},3000);
- }catch(e){alert(e.message);$("upd").textContent="✨ Update available, click to install"}
+ const waitBack=()=>{$("upd").textContent="Restarting... (about 20s)";
+  const t=setInterval(async()=>{try{const r=await fetch("/api/config",{cache:"no-store"});if(r.ok){clearInterval(t);location.reload()}}catch(e){}},2500)};
+ try{await api("/api/update/apply",{method:"POST"});waitBack()}
+ catch(e){if(e instanceof TypeError){waitBack()}else{alert(e.message);$("upd").textContent="✨ Update available, click to install"}}
 }
 function pickLib(i){
  lib=libs[i];document.querySelectorAll(".lib").forEach(el=>el.classList.toggle("on",+el.dataset.i==i));
