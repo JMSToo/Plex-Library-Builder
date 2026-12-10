@@ -262,6 +262,37 @@ def walk_size(remote, entry):
 JOBS = {}
 JOBS_LOCK = threading.Lock()
 COPY_LOCK = threading.Lock()  # one copy at a time keeps the seedbox and disk happy
+RESUME_PATH = os.path.join(APP_DIR, "resume.json")  # copies to pick up again after a restart
+UPDATE_PENDING = {"version": None}
+
+
+def save_resume():
+    """Remember unfinished copies you started by hand, so a restart (update, reboot) picks them up again."""
+    with JOBS_LOCK:
+        todo = [{"items": j["items"], "library": j["library"], "dest": j["dest"]}
+                for j in JOBS.values() if j.get("manual") and j["status"] in ("queued", "running")]
+    try:
+        tmp = RESUME_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(todo, f, indent=1)
+        os.replace(tmp, RESUME_PATH)
+    except Exception as ex:
+        print(f"Couldn't save resume list: {ex}")
+
+
+def resume_jobs():
+    try:
+        with open(RESUME_PATH, "r", encoding="utf-8") as f:
+            todo = json.load(f)
+    except Exception:
+        return 0
+    for t in todo:
+        job = new_job(t["items"], t["library"], t["dest"])
+        job["manual"] = True
+        log(job, "Picking this copy up again after a restart (files already copied are skipped).")
+        threading.Thread(target=run_job, args=(job,), daemon=True).start()
+    save_resume()
+    return len(todo)
 
 
 def new_job(items, library, dest):
@@ -373,6 +404,8 @@ def run_job(job):
             job["finished"] = time.time()
             if remote:
                 remote.close()
+            if job.get("manual"):
+                save_resume()
 
 
 def human(n):
@@ -547,6 +580,8 @@ def api_copy():
     if busy:
         abort(400, "Still downloading on the seedbox: " + ", ".join(posixpath.basename(p) for p in busy))
     job = new_job(items, library, dest)
+    job["manual"] = True
+    save_resume()
     threading.Thread(target=run_job, args=(job,), daemon=True).start()
     return jsonify(job_id=job["id"])
 
@@ -1468,8 +1503,8 @@ def auto_copy_loop():
             with AUTO_LOCK:
                 items = load_auto()
             waiting = [i for i in items if i["status"] in ("downloading", "copying")]
-            if not waiting:
-                continue
+            if not waiting or UPDATE_PENDING["version"]:
+                continue  # an update is waiting for the current copy: start new ones after the restart
             torrents, err = rutorrent_list()
             if torrents is None:
                 continue
@@ -1594,16 +1629,41 @@ def check_update():
 
 @app.get("/api/update/check")
 def api_update_check():
-    return jsonify(check_update())
+    return jsonify(dict(check_update(), pending=UPDATE_PENDING["version"]))
+
+
+def copies_running():
+    with JOBS_LOCK:
+        return any(j["status"] in ("queued", "running") for j in JOBS.values())
+
+
+def _install_when_idle():
+    """Wait for running copies to finish (new auto-copies hold off meanwhile), then update and restart."""
+    while copies_running():
+        time.sleep(5)
+    try:
+        latest, fetch = update_latest()
+        apply_update(fetch())
+    except Exception as ex:
+        print(f"Waiting update failed, nothing was changed: {ex}")
+        UPDATE_PENDING["version"] = None
+        return
+    print(f"Copies finished. Updated to {latest}. Restarting...")
+    time.sleep(1.5)
+    restart_self()
 
 
 @app.post("/api/update/apply")
 def api_update_apply():
-    if any(j["status"] in ("queued", "running") for j in JOBS.values()):
-        abort(409, "A copy is running. Update when it finishes.")
     latest, fetch = update_latest()
     if latest is None:
         abort(400, "No update_source in config.json")
+    if copies_running():
+        if not UPDATE_PENDING["version"]:
+            UPDATE_PENDING["version"] = latest
+            threading.Thread(target=_install_when_idle, daemon=True).start()
+            print(f"Update {latest} will install when the current copy finishes.")
+        return jsonify(ok=True, deferred=True, version=latest)
     try:
         apply_update(fetch())
     except Exception as ex:
@@ -2343,14 +2403,20 @@ async function saveSettings(){
  }catch(e){$("s_msg").innerHTML=`<span class="warn">${esc(e.message)}</span>`}
 }
 async function checkUpdate(){
- try{const u=await api("/api/update/check");if(window._ver&&window._ver!=u.current){location.reload();return}window._ver=u.current;$("ver").textContent="v"+u.current;$("upd").style.display=u.available?"block":"none"}catch(e){}
+ try{const u=await api("/api/update/check");if(window._ver&&window._ver!=u.current){location.reload();return}window._ver=u.current;$("ver").textContent="v"+u.current;$("upd").style.display=u.available?"block":"none";
+  if(u.pending)updWaiting()}catch(e){}
+}
+function updWaiting(){
+ $("upd").textContent="⏳ Update waits for the copy to finish, then installs";
+ if(!window._updPoll)window._updPoll=setInterval(checkUpdate,8000);
 }
 async function doUpdate(){
- if(!confirm("Install the update now? The app restarts itself (takes ~20 seconds). Your settings and password are kept."))return;
+ const busy=lastJobs.some(j=>j.status=="running"||j.status=="queued");
+ if(!confirm(busy?"A copy is running. The update will wait until it finishes, then install and restart by itself (copies are never cut off). OK?":"Install the update now? The app restarts itself (takes ~20 seconds). Your settings and password are kept."))return;
  $("upd").textContent="Updating...";
  const waitBack=()=>{$("upd").textContent="Restarting... (about 20s)";
   const t=setInterval(async()=>{try{const r=await fetch("/api/config",{cache:"no-store"});if(r.ok){clearInterval(t);location.reload()}}catch(e){}},2500)};
- try{await api("/api/update/apply",{method:"POST"});waitBack()}
+ try{const r=await api("/api/update/apply",{method:"POST"});if(r.deferred){updWaiting();return}waitBack()}
  catch(e){if(e instanceof TypeError){waitBack()}else{alert(e.message);$("upd").textContent="✨ Update available, click to install"}}
 }
 function pickLib(i){
@@ -2913,6 +2979,9 @@ def main():
             print(f"Couldn't switch to background mode ({ex}); running in this window instead.")
     print(f"\nOpen http://localhost:{port} on this PC, or http://<this-PC's-IP>:{port} from your other computer.")
     print("Close this window to stop the app.\n")
+    n = resume_jobs()
+    if n:
+        print(f"Picking up {n} copy job(s) that a restart interrupted.")
     from waitress import serve  # production-grade server that works well on Windows
 
     serve(app, host=CFG["listen_host"], port=port, threads=8)

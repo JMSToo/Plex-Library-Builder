@@ -6,3 +6,4 @@ previous_version/
 __pycache__/
 *.tmp
 *.new
+resume.json
