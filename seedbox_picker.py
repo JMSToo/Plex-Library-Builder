@@ -1871,7 +1871,10 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 #mid.cp{--hub1:#ffcd57;--hub2:#e5a00d}
 #mid.cp #go::before{animation-duration:.9s}
 @keyframes spin{to{transform:rotate(360deg)}}
-#mid.dl #go:disabled,#mid.cp #go:disabled{filter:none}#mid.dl #go:disabled .inner,#mid.cp #go:disabled .inner{opacity:.75}
+#mid.dl #go:disabled,#mid.cp #go:disabled{filter:none}
+#go.talk #gocount{font-size:12.5px;line-height:1.15;max-width:92px;text-align:center;font-weight:700}
+#go.talk small{font-size:15px;font-weight:800;color:var(--txt)}
+#mid.dl #go.talk #gocount{color:var(--seed2)}#mid.cp #go.talk #gocount{color:var(--plex2)}#mid.dl #go:disabled .inner,#mid.cp #go:disabled .inner{opacity:.75}
 #mid.dl .pipe:first-child i,#mid.cp .pipe i{animation:drip 1.6s linear infinite}
 #mid.dl .pipe:first-child i{background:var(--seed2);box-shadow:0 0 10px var(--seed2)}
 #mid.cp .pipe i{animation-duration:.9s}
@@ -2262,7 +2265,7 @@ async function grab(i){
  const subfolder=subPath();
  const where=folder+(subfolder?"\\"+subfolder.replace(/\//g,"\\"):"");
  if(!confirm(`Get "${r.title}" (${fmt(r.size)})?\n\n1. Sends it to the seedbox to download\n2. When finished, copies it automatically to the Plex PC:\n   ${lib.name} → ${where}\n\nChange the library/drive on the right first if that's not where it should go.`))return;
- const b=$("get"+i);b.disabled=true;b.textContent="...";$("mid").classList.add("dl");$("hubmsg").innerHTML="<b>⬇ Sending to the seedbox...</b>";
+ const b=$("get"+i);b.disabled=true;b.textContent="...";$("mid").classList.add("dl");$("hubmsg").innerHTML="<b>⬇ Sending to the seedbox...</b>";hubLabel=["Sending to","seedbox"];updateGo();
  try{const d=await api("/api/grab",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:r.url,title:r.title,library:lib.name,folder,subfolder})});
   b.textContent="✓";setTimeout(torrents,2000);autos();window.scrollTo({top:0,behavior:"smooth"});
  }catch(e){b.disabled=false;b.textContent="Get";alert(e.message)}
@@ -2425,7 +2428,10 @@ function renderRows(){
 }
 function pick(cb){cb.checked?picked.set(cb.dataset.p,1):picked.delete(cb.dataset.p);cb.closest(".row").classList.toggle("sel",cb.checked);updateGo();
  if(cb.checked&&picked.size==1)autoPlace(cb.dataset.p.split("/").pop())}
-function updateGo(){const n=picked.size;$("go").disabled=!n;$("go").classList.toggle("pulse",n>0);$("gocount").textContent=n?`Send ${n}`:"Pick files"}
+let hubLabel=null;
+function updateGo(){const n=picked.size;$("go").disabled=!n;$("go").classList.toggle("pulse",n>0);
+ const busy=!n&&hubLabel;$("go").classList.toggle("talk",!!busy);
+ $("gocount").textContent=n?`Send ${n}`:busy?hubLabel[0]:"Pick files";$("gosub").textContent=n?"to Plex PC":busy?hubLabel[1]:"to Plex PC"}
 async function sendTorrents(files){
  if(!files||!files.length)return;
  const fd=new FormData();for(const f of files)fd.append("torrents",f);fd.append("library",lib?lib.name:"");
@@ -2464,6 +2470,10 @@ function hub(){
  else if(dl.length){const rate=dl.reduce((a,t)=>a+(t.down_rate||0),0),sz=dl.reduce((a,t)=>a+t.size,0),dn=dl.reduce((a,t)=>a+t.size*t.pct/100,0),pct=sz?Math.round(100*dn/sz):0;
   h=`<b>⬇ Seedbox downloading ${pct}%</b>${dl.length} item${dl.length>1?"s":""}${rate?" · "+fmt(rate)+"/s":""}<div class="bar"><div style="width:${pct}%"></div></div>`}
  $("hubmsg").innerHTML=h;
+ const cpPct=run.length?(()=>{const t=run.reduce((a,j)=>a+(j.bytes_total||0),0),d=run.reduce((a,j)=>a+(j.bytes_done||0),0);return t?Math.round(100*d/t):0})():0;
+ const dlPct=dl.length?Math.round(100*dl.reduce((a,t)=>a+t.size*t.pct/100,0)/Math.max(1,dl.reduce((a,t)=>a+t.size,0))):(gWait.length&&gWait[0].pct!=null?Math.round(gWait[0].pct):null);
+ hubLabel=run.length?["Moving to server",cpPct+"%"]:gReady.length?["Getting ready","to move"]:(dl.length||gWait.length)?(dlPct==null?["Sending to","seedbox"]:["Downloading to seedbox",dlPct+"%"]):null;
+ updateGo();
 }
 async function openConfirm(){
  if(!folder){alert("No available drive for this library.");return}
