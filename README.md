@@ -3,7 +3,7 @@
 **No seedbox?** Click *I don't have a seedbox* during setup. The app then opens **Get videos**,
 where you can search Internet Archive or YouTube (or paste a link,
 including a page with video files), save into a Plex folder and
-have Plex rescan. Download only public domain or openly licensed videos, your own uploads, or
+have Plex rescan. If you have a seedbox, the page is at `http://localhost:8765/get`. Download only public domain or openly licensed videos, your own uploads, or
 videos the owner allows; YouTube's terms generally prohibit downloading without permission.
 
 Pick finished downloads on your seedbox from a web page and copy **only those**
@@ -74,6 +74,17 @@ on both PCs and use the Plex PC's Tailscale address instead.
    if you use a VPN, turn on its "allow LAN access" option.
 
 Then search, pick the library and drive on the right, and click **Get**.
+
+## Magnet links and torrents (Get videos page)
+
+- Paste a **magnet link** or a **.torrent address**, pick the video files, and download.
+- Internet Archive results have a **Torrent** button next to **Get**.
+- Paste a web page to list the magnet and torrent links on it.
+- If Prowlarr is set up, choose **My indexers (magnets)** in the search box.
+- These download **on the Plex PC itself**, not on a seedbox, so other peers can see your
+  internet address. The app stops sharing as soon as a download finishes.
+- The first time, the app downloads [aria2](https://aria2.github.io) into its `tools`
+  folder. If Windows Firewall asks about it, allow it on **Private networks**.
 
 ## Everyday stuff
 

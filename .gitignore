@@ -8,3 +8,4 @@ __pycache__/
 *.new
 resume.json
 wanthave.json
+tools/

@@ -1,25 +1,42 @@
-"""Get videos from Internet Archive, YouTube or a web page into a Plex library folder.
+"""Get videos from Internet Archive, YouTube, a web page, a magnet link or a .torrent
+into a Plex library folder.
 
 Only download what you have the right to: public domain, openly licensed,
 your own uploads, or videos whose owner allows it.
 """
+import hashlib
 import html.parser
+import io
 import ipaddress
 import json
 import os
 import re
 import shutil
 import socket
+import subprocess
+import tempfile
 import threading
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import zipfile
 
 from flask import Response, abort, jsonify, request
 
 VIDEO_EXTS = (".mp4", ".mkv", ".m4v", ".avi", ".mov", ".mpg", ".mpeg", ".webm", ".ogv")
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be"}
 ARCHIVE_HOSTS = {"archive.org", "www.archive.org"}
+TORRENT_KINDS = ("magnet", "torrent")
+
+# Torrents are downloaded with aria2 (https://aria2.github.io). On Windows the official
+# release is fetched once, on first use, and checked against this fingerprint.
+ARIA2_URL = ("https://github.com/aria2/aria2/releases/download/release-1.37.0/"
+             "aria2-1.37.0-win-64bit-build1.zip")
+ARIA2_SHA256 = "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288"
+ARIA2_LOCK = threading.Lock()
+TORRENT_LOCK = threading.Lock()  # separate from copies, so a slow torrent doesn't hold them up
+TORRENT_CACHE = {}  # link -> .torrent bytes, so picking files and downloading fetch it once
 
 core = None  # the main app module, set by register()
 CANCELLED = set()
@@ -30,16 +47,30 @@ class Cancelled(Exception):
 
 
 def link_kind(url):
-    """'youtube', 'archive', 'web' (any other web address) or None."""
+    """'magnet', 'torrent', 'youtube', 'archive', 'web' (any other web address) or None."""
+    if url.lower().startswith("magnet:?"):
+        return "magnet" if info_hash(url) else None
     u = urllib.parse.urlparse(url)
     if u.scheme not in ("http", "https"):
         return None
     host = (u.hostname or "").lower()
+    if host and u.path.lower().endswith(".torrent"):
+        return "torrent"
     if host in YOUTUBE_HOSTS:
         return "youtube"
     if host in ARCHIVE_HOSTS:
         return "archive"
     return "web" if host else None
+
+
+def info_hash(magnet):
+    m = re.search(r"[?&]xt=urn:btih:([0-9a-fA-F]{40}|[A-Za-z2-7]{32})(?:&|$)", magnet)
+    return m.group(1).lower() if m else None
+
+
+def magnet_name(magnet):
+    names = urllib.parse.parse_qs(magnet.partition("?")[2]).get("dn")
+    return names[0] if names else "Magnet " + (info_hash(magnet) or "")[:12]
 
 
 def is_video_link(url):
@@ -90,7 +121,7 @@ def video_name(url):
 
 
 def page_videos(url):
-    """Video files a web page links to or plays directly."""
+    """Video files a web page links to or plays directly, plus its magnet and .torrent links."""
     if is_video_link(url):
         check_public(url)
         found = [url]
@@ -102,7 +133,10 @@ def page_videos(url):
         parser.feed(text)
         found = [urllib.parse.urljoin(base, link.strip()) for link in parser.found if link]
     links = dict.fromkeys(u for u in found if link_kind(u) and is_video_link(u))
-    return [{"name": u, "label": video_name(u), "size": 0} for u in list(links)[:100]]
+    torrents = dict.fromkeys(u for u in found if link_kind(u) in TORRENT_KINDS)
+    return ([{"name": u, "label": video_name(u), "size": 0} for u in list(links)[:100]]
+            + [{"link": u, "label": magnet_name(u) if link_kind(u) == "magnet" else video_name(u), "size": 0}
+               for u in list(torrents)[:100]])
 
 
 def archive_id(url):
@@ -132,8 +166,10 @@ def search_archive(q):
     for d in docs:
         lic = d.get("licenseurl") or ""
         note = [str(d.get("year") or ""), "license listed" if lic else "no license listed"]
-        out.append({"title": str(d.get("title") or d["identifier"]),
-                    "url": "https://archive.org/details/" + d["identifier"],
+        ident = d["identifier"]
+        out.append({"title": str(d.get("title") or ident),
+                    "url": "https://archive.org/details/" + ident,
+                    "torrent": f"https://archive.org/download/{ident}/{ident}_archive.torrent",
                     "note": " · ".join(n for n in note if n)})
     return out
 
@@ -150,6 +186,30 @@ def search_youtube(q):
                     "url": "https://www.youtube.com/watch?v=" + e["id"],
                     "note": " · ".join(n for n in (e.get("channel") or e.get("uploader") or "", length) if n)})
     return out
+
+
+def search_indexers(q):
+    """Magnet and torrent results from the indexers set up in the user's own Prowlarr."""
+    base, key = core.prowlarr_cfg()
+    params = urllib.parse.urlencode({"query": q, "type": "search", "limit": "100"})
+    raw, _ = core.prowlarr_get(f"{base}/api/v1/search?{params}", key, timeout=90)
+    found = []
+    for r in json.loads(raw):
+        links = [str(r.get(k) or "") for k in ("magnetUrl", "guid", "downloadUrl")]
+        link = next((x for x in links if x.lower().startswith("magnet:?")), "") or links[2] or links[0]
+        if r.get("protocol") not in (None, "torrent") or not link:
+            continue
+        seeders = r.get("seeders") or 0
+        note = [r.get("indexer") or "", core.human(r.get("size") or 0), f"{seeders} seeders"]
+        found.append((seeders, {"title": r.get("title") or "?", "url": r.get("infoUrl") or "",
+                                "link": link, "note": " · ".join(n for n in note if n)}))
+    found.sort(key=lambda f: -f[0])
+    return [f[1] for f in found[:50]]
+
+
+def from_prowlarr(url):
+    p = (core.CFG.get("prowlarr") or {}).get("url") or ""
+    return bool(p) and url.startswith(p.rstrip("/") + "/")
 
 
 def archive_files(item):
@@ -290,6 +350,201 @@ def _download_youtube(job, url, dest, name, work):
     return _keep(job, os.path.join(work, finished[0]), os.path.join(dest, finished[0]))
 
 
+# ---- magnet links and .torrent files ----------------------------------------
+
+def aria2_path():
+    """The torrent engine: our own copy, one already installed, or (Windows) fetch it."""
+    tools = os.path.join(core.APP_DIR, "tools")
+    exe = os.path.join(tools, "aria2c.exe")
+    with ARIA2_LOCK:
+        if os.path.isfile(exe):
+            return exe
+        installed = shutil.which("aria2c")
+        if installed:
+            return installed
+        if os.name != "nt":
+            raise RuntimeError("Magnet links need aria2. Install it, then try again.")
+        data = core._http_get(ARIA2_URL, 180)
+        if hashlib.sha256(data).hexdigest() != ARIA2_SHA256:
+            raise RuntimeError("The aria2 download didn't match its fingerprint, so it was not used.")
+        os.makedirs(tools, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            member = next(n for n in z.namelist() if n.endswith("/aria2c.exe"))
+            with z.open(member) as src, open(exe + ".new", "wb") as out:
+                shutil.copyfileobj(src, out)
+        os.replace(exe + ".new", exe)
+        print("Downloaded aria2 for magnet links.")
+        return exe
+
+
+def _aria2_cmd(folder, *args):
+    exe = aria2_path()
+    tools = os.path.join(core.APP_DIR, "tools")
+    os.makedirs(tools, exist_ok=True)
+    # an entry point lets a first run join the DHT, which finds peers for magnet links without trackers
+    return [exe, "--no-conf=true", "--dir=" + folder, "--seed-time=0",
+            "--dht-entry-point=dht.transmissionbt.com:6881", "--dht-file-path=" + os.path.join(tools, "dht.dat"),
+            "--console-log-level=warn", "--stop-with-process=" + str(os.getpid()), *args]
+
+
+def _no_window():
+    return {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
+def _public_host(url):
+    """Is this tracker or web seed out on the internet (not this PC or the home network)?"""
+    try:
+        u = urllib.parse.urlparse(url)
+        if u.scheme not in ("http", "https", "udp") or not u.hostname:
+            return False
+        return all(ipaddress.ip_address(i[4][0].split("%")[0]).is_global
+                   for i in socket.getaddrinfo(u.hostname, None))
+    except (OSError, ValueError):
+        return False
+
+
+def clean_magnet(magnet):
+    """Keep the parts a download needs, and drop addresses that point at the home network."""
+    pairs = urllib.parse.parse_qsl(magnet.partition("?")[2])
+    keep = [("dn", v) for k, v in pairs if k == "dn"][:1]
+    keep += [(k, v) for k, v in [p for p in pairs if p[0] in ("tr", "ws")][:40] if _public_host(v)]
+    return f"magnet:?xt=urn:btih:{info_hash(magnet)}" + ("&" + urllib.parse.urlencode(keep) if keep else "")
+
+
+def _magnet_metadata(magnet):
+    """Ask peers for the .torrent behind a magnet link."""
+    with tempfile.TemporaryDirectory() as tmp:
+        cmd = _aria2_cmd(tmp, "--bt-metadata-only=true", "--bt-save-metadata=true",
+                         "--bt-stop-timeout=120", clean_magnet(magnet))
+        try:
+            subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=150, **_no_window())
+        except subprocess.TimeoutExpired:
+            pass
+        saved = [n for n in os.listdir(tmp) if n.endswith(".torrent")]
+        if not saved:
+            raise RuntimeError("No peers sent the file list. The magnet link may have no seeders; try another.")
+        with open(os.path.join(tmp, saved[0]), "rb") as f:
+            return f.read()
+
+
+def torrent_data(url):
+    """The .torrent bytes behind a magnet link, a .torrent address or a Prowlarr result."""
+    if url in TORRENT_CACHE:
+        return TORRENT_CACHE[url]
+    link = url
+    if link_kind(link) != "magnet":
+        try:
+            if from_prowlarr(link):
+                data, _ = core.prowlarr_get(link, core.prowlarr_cfg()[1])
+            else:
+                with open_web(link) as r:
+                    data = r.read(core.MAX_TORRENT_BYTES + 1)
+        except urllib.error.HTTPError as ex:
+            # some indexers answer a download link by redirecting to a magnet link
+            target = (ex.headers or {}).get("Location") or ""
+            if link_kind(target) != "magnet":
+                raise
+            link = target
+    if link_kind(link) == "magnet":
+        data = _magnet_metadata(link)
+    if not core.looks_like_torrent(data):
+        raise RuntimeError("That link did not give a .torrent file.")
+    if len(TORRENT_CACHE) >= 20:
+        TORRENT_CACHE.clear()
+    TORRENT_CACHE[url] = data
+    return data
+
+
+def torrent_entries(data):
+    """[(aria2 file number, path inside the torrent, size)]"""
+    meta = core.bdecode(data)[0][b"info"]
+
+    def text(v):
+        return v.decode("utf-8", "replace")
+
+    if b"files" not in meta:
+        return [(1, text(meta.get(b"name.utf-8") or meta[b"name"]), meta[b"length"])]
+    return [(i, "/".join(text(p) for p in f.get(b"path.utf-8") or f[b"path"]), f[b"length"])
+            for i, f in enumerate(meta[b"files"], 1)]
+
+
+def torrent_videos(url):
+    files = [{"name": str(i), "label": path, "size": size}
+             for i, path, size in torrent_entries(torrent_data(url))
+             if path.lower().endswith(VIDEO_EXTS)]
+    return sorted(files, key=lambda f: -f["size"])
+
+
+_PROGRESS = re.compile(r"\[#\w+ ([\d.]+)([KMGT]i)?B/")
+_UNITS = {None: 1, "Ki": 1024, "Mi": 1024 ** 2, "Gi": 1024 ** 3, "Ti": 1024 ** 4}
+
+
+def _run_aria2(job, cmd):
+    """Run aria2 to the end, following its progress and stopping it if the job is cancelled."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            encoding="utf-8", errors="replace", **_no_window())
+
+    def follow():
+        for line in proc.stdout:
+            m = _PROGRESS.search(line)
+            if m:
+                job["bytes_done"] = min(int(float(m.group(1)) * _UNITS[m.group(2)]), job["bytes_total"])
+
+    reader = threading.Thread(target=follow, daemon=True)
+    reader.start()
+    try:
+        while proc.poll() is None:
+            _check_cancel(job)
+            core.time.sleep(0.5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        reader.join(timeout=5)
+    return proc.returncode
+
+
+def _download_torrent(job, url, files, dest, name, work):
+    job["current"] = "Getting the file list"
+    data = torrent_data(url)
+    _check_cancel(job)
+    wanted = []
+    for number, path, size in torrent_entries(data):
+        if str(number) not in files or not path.lower().endswith(VIDEO_EXTS):
+            continue
+        base = os.path.basename(path)
+        if name and len(files) == 1:
+            base = name + os.path.splitext(base)[1].lower()
+        target = os.path.join(dest, core.safe_local_name(base))
+        if os.path.exists(target):
+            core.log(job, f"SKIPPED (already exists, not overwritten): {target}")
+            continue
+        wanted.append((number, base, size, target))
+    if not wanted:
+        return False
+    job["bytes_total"], job["bytes_done"] = sum(w[2] for w in wanted), 0
+    _check_space(dest, job["bytes_total"])
+    torrent = os.path.join(work, "job.torrent")
+    with open(torrent, "wb") as f:
+        f.write(data)
+    # each wanted file is saved as file<number>, then renamed once everything is complete
+    cmd = _aria2_cmd(work, "--summary-interval=1", "--file-allocation=none", "--bt-stop-timeout=900",
+                     "--select-file=" + ",".join(str(w[0]) for w in wanted),
+                     *[f"--index-out={w[0]}=file{w[0]}" for w in wanted], "--torrent-file=" + torrent)
+    job["current"] = wanted[0][1] if len(wanted) == 1 else f"{len(wanted)} files"
+    core.log(job, "Downloading from peers.")
+    code = _run_aria2(job, cmd)
+    for number, base, size, _ in wanted:
+        got = os.path.join(work, f"file{number}")
+        if code or not os.path.isfile(got) or os.path.getsize(got) != size:
+            raise RuntimeError("The torrent didn't finish (no seeders for 15 minutes, or it was interrupted). "
+                               "Try again later or pick another one.")
+    saved = False
+    for number, base, size, target in wanted:
+        saved |= _keep(job, os.path.join(work, f"file{number}"), target)
+    return saved
+
+
 def plex_scan(job, dest):
     """Ask Plex to rescan whichever of its libraries contains the folder we saved to."""
     base = ((core.CFG.get("plex") or {}).get("url") or "http://127.0.0.1:32400").rstrip("/")
@@ -315,7 +570,7 @@ def plex_scan(job, dest):
 
 
 def run(job, kind, url, files, name):
-    with core.COPY_LOCK:
+    with TORRENT_LOCK if kind in TORRENT_KINDS else core.COPY_LOCK:
         dest = core.real_path(job["dest"])
         work = os.path.join(dest, ".plb-tmp-" + job["id"])
         try:
@@ -323,7 +578,9 @@ def run(job, kind, url, files, name):
             job["status"] = "running"
             os.makedirs(work, exist_ok=True)
             _check_space(dest, 0)
-            if kind == "archive":
+            if kind in TORRENT_KINDS:
+                saved = _download_torrent(job, url, files, dest, name, work)
+            elif kind == "archive":
                 saved = _download_archive(job, archive_id(url), files, dest, name, work)
             elif kind == "web":
                 saved = _download_web(job, files, dest, name, work)
@@ -358,7 +615,8 @@ def register(main_module):
     @app.get("/api/get/search")
     def get_search():
         q = (request.args.get("q") or "").strip()
-        search = {"archive": search_archive, "youtube": search_youtube}.get(request.args.get("source"))
+        search = {"archive": search_archive, "youtube": search_youtube,
+                  "indexers": search_indexers}.get(request.args.get("source"))
         if not q or not search:
             abort(400, "Type something to search for.")
         try:
@@ -369,10 +627,12 @@ def register(main_module):
     @app.get("/api/get/files")
     def get_files():
         url = (request.args.get("url") or "").strip()
-        kind = link_kind(url)
-        if kind not in ("archive", "web") or (kind == "archive" and not archive_id(url)):
-            return jsonify(error="Paste a web link (magnet links aren't supported)."), 400
+        kind = "torrent" if from_prowlarr(url) else link_kind(url)
+        if kind in (None, "youtube") or (kind == "archive" and not archive_id(url)):
+            return jsonify(error="Paste a web link or a magnet link."), 400
         try:
+            if kind in TORRENT_KINDS:
+                return jsonify(files=torrent_videos(url))
             return jsonify(files=archive_files(archive_id(url)) if kind == "archive" else page_videos(url))
         except Exception as ex:
             return jsonify(error=f"Couldn't read that link: {ex}"), 502
@@ -381,9 +641,9 @@ def register(main_module):
     def get_start():
         b = request.get_json() or {}
         url = (b.get("url") or "").strip()
-        kind = link_kind(url)
+        kind = "torrent" if from_prowlarr(url) else link_kind(url)
         if not kind or (kind == "archive" and not archive_id(url)):
-            return jsonify(error="Paste a web link (magnet links aren't supported)."), 400
+            return jsonify(error="Paste a web link or a magnet link."), 400
         files = [str(f) for f in b.get("files") or []]
         if kind != "youtube" and not files:
             return jsonify(error="Pick at least one file."), 400
@@ -399,7 +659,8 @@ def register(main_module):
     @app.get("/api/get/jobs")
     def get_jobs():
         with core.JOBS_LOCK:
-            jobs = [j for j in core.JOBS.values() if link_kind((j["items"] or [""])[0])]
+            jobs = [j for j in core.JOBS.values()
+                    if link_kind((j["items"] or [""])[0]) or from_prowlarr((j["items"] or [""])[0])]
             jobs.sort(key=lambda j: -j["started"])
             return jsonify(jobs=[{k: j[k] for k in ("id", "status", "current", "bytes_done", "bytes_total")}
                                  | {"message": j["log"][-1][9:] if j["log"] else "Waiting",
@@ -430,7 +691,7 @@ button{border:0;border-radius:10px;padding:11px 14px;font-weight:700;cursor:poin
 .item input[type=checkbox]{flex:0}progress{width:100%}a{color:#4cc9f0}
 </style></head><body><main>
 <h1>Get videos</h1>
-<div class="mut">Internet Archive, YouTube, or video files on a web page. Download only public domain or openly licensed videos, your own uploads, or ones the owner allows. <span id="back"></span></div>
+<div class="mut">Internet Archive, YouTube, magnet links, torrents, or video files on a web page. Download only public domain or openly licensed videos, your own uploads, or ones the owner allows. <span id="back"></span></div>
 
 <section><b>1. Save to</b>
 <div class="row"><select id="lib" onchange="folders()"></select><select id="folder"></select></div>
@@ -438,7 +699,7 @@ button{border:0;border-radius:10px;padding:11px 14px;font-weight:700;cursor:poin
 <div class="row"><input id="name" placeholder="File name, e.g. Title (1925) (optional)"></div></section>
 
 <section><b>2. Paste a link</b>
-<div class="row"><input id="url" placeholder="Paste a link"><button onclick="pick($('url').value.trim())">Get</button></div>
+<div class="row"><input id="url" placeholder="Paste a link or magnet link"><button onclick="pick($('url').value.trim())">Get</button></div>
 <div id="files"></div><div class="mut" id="msg"></div></section>
 
 <section><b>Or search</b>
@@ -451,7 +712,7 @@ button{border:0;border-radius:10px;padding:11px 14px;font-weight:700;cursor:poin
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const gb=n=>n>1e9?(n/1e9).toFixed(1)+" GB":Math.round(n/1e6)+" MB";
-let libs=[],found=[],current="";
+let libs=[],found=[],links=[],current="";
 async function api(url,body){
   const o=body?{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)}:{};
   const r=await fetch(url,o);
@@ -461,20 +722,22 @@ async function api(url,body){
 const say=m=>$("msg").textContent=m;
 function folders(){const l=libs.find(x=>x.name==$("lib").value);$("folder").innerHTML=l.folders.map(f=>`<option value="${esc(f.path)}">${esc(f.path)}${f.ok?" ("+gb(f.free)+" free)":" (unavailable)"}</option>`).join("")}
 async function init(){const c=await api("/api/config");libs=c.libraries;$("lib").innerHTML=libs.map(l=>`<option>${esc(l.name)}</option>`).join("");folders();
-  if(c.has_seedbox)$("back").innerHTML='<a href="/">Back to seedbox</a>';jobs()}
+  if(c.has_seedbox)$("back").innerHTML='<a href="/">Back to seedbox</a>';jobs();
+  if((await api("/api/search_enabled")).enabled)$("source").add(new Option("My indexers (magnets)","indexers"))}
 async function search(){$("results").textContent="Searching...";
   try{const d=await api("/api/get/search?"+new URLSearchParams({source:$("source").value,q:$("q").value}));found=d.results;
-  $("results").innerHTML=found.map((r,i)=>`<div class="item"><div>${esc(r.title)}<div class="mut">${esc(r.note)} · <a href="${esc(r.url)}" target="_blank" rel="noopener">view</a></div></div><button onclick="pick(found[${i}].url)">Get</button></div>`).join("")||"No results."}
+  $("results").innerHTML=found.map((r,i)=>`<div class="item"><div>${esc(r.title)}<div class="mut">${esc(r.note)}${/^https?:/i.test(r.url)?` · <a href="${esc(r.url)}" target="_blank" rel="noopener">view</a>`:""}</div></div><button onclick="pick(found[${i}].link||found[${i}].url)">Get</button>${r.torrent?`<button onclick="pick(found[${i}].torrent)">Torrent</button>`:""}</div>`).join("")||"No results."}
   catch(e){$("results").textContent=e.message}}
 async function start(url,files){say("Adding...");
   try{await api("/api/get/start",{url,files,library:$("lib").value,folder:$("folder").value,subfolder:$("sub").value,name:$("name").value});
   say("Added to Downloads below.");$("files").innerHTML="";$("name").value="";jobs()}catch(e){say(e.message)}}
 async function pick(url){$("files").innerHTML="";say("");$("url").value=url;
   if(/^https?:\/\/((www|m)\.)?(youtube\.com|youtu\.be)\//i.test(url))return start(url,[]);
-  say("Looking for videos...");
+  say(/^magnet:|\.torrent$/i.test(url)?"Getting the file list (a magnet link can take a couple of minutes)...":"Looking for videos...");
   try{const d=await api("/api/get/files?"+new URLSearchParams({url}));current=url;
   if(!d.files.length)return say("No downloadable video files found there.");say("Choose what to download (often one copy is enough).");
-  $("files").innerHTML=d.files.map(f=>`<label class="item"><input type="checkbox" value="${esc(f.name)}"><span>${esc(f.label||f.name)}</span><small class="mut">${f.size?gb(f.size):""}</small></label>`).join("")+'<button onclick="chosen()">Download selected</button>';
+  links=d.files.filter(f=>f.link);const files=d.files.filter(f=>!f.link);
+  $("files").innerHTML=files.map(f=>`<label class="item"><input type="checkbox" value="${esc(f.name)}"><span>${esc(f.label||f.name)}</span><small class="mut">${f.size?gb(f.size):""}</small></label>`).join("")+(files.length?'<button onclick="chosen()">Download selected</button>':"")+links.map((f,i)=>`<div class="item"><span>${esc(f.label)}</span><button onclick="pick(links[${i}].link)">Open torrent</button></div>`).join("");
   $("files").scrollIntoView({behavior:"smooth"})}catch(e){say(e.message)}}
 function chosen(){start(current,[...document.querySelectorAll("#files input:checked")].map(i=>i.value))}
 async function cancel(id){await api("/api/get/cancel",{id});jobs()}
