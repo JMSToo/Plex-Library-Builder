@@ -996,9 +996,24 @@ def current_version():
         return "unknown"
 
 
+def _ssl_context():
+    """Verify HTTPS with Windows' own certificate store (truststore), which knows
+    roots Python's bundled list misses; fall back to certifi, then the default."""
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        pass
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def _http_get(url, timeout=30):
     req = urllib.request.Request(url, headers={"User-Agent": "seedbox-picker-updater"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
         return r.read()
 
 
@@ -1013,12 +1028,14 @@ def update_latest():
         vtxt = _http_get(f"https://raw.githubusercontent.com/{repo}/{branch}/VERSION").decode().strip()
 
         def fetch():
-            z = zipfile.ZipFile(io.BytesIO(_http_get(f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}", 120)))
+            # One file at a time from raw.githubusercontent.com (same host as the version check)
             files = {}
-            for n in z.namelist():
-                parts = n.split("/")
-                if len(parts) == 2 and parts[1] in UPDATE_FILES:  # files at the repo root
-                    files[parts[1]] = z.read(n)
+            for n in UPDATE_FILES:
+                try:
+                    files[n] = _http_get(f"https://raw.githubusercontent.com/{repo}/{branch}/{n}?v={vtxt}", 120)
+                except urllib.error.HTTPError as ex:
+                    if ex.code != 404:
+                        raise
             return files
         return vtxt, fetch
     folder = src
@@ -1389,7 +1406,7 @@ let cur="",root="",picked=new Map(),libs=[],lib=null,folder="",tors=new Map(),la
 const fmt=n=>{const u=["B","KB","MB","GB","TB"];let i=0;while(n>=1024&&i<4){n/=1024;i++}return (i?n.toFixed(1):n)+" "+u[i]};
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const $=id=>document.getElementById(id);
-async function api(url,opt){let r=await fetch(url,opt);if(r.status==401){await askPin();r=await fetch(url,opt)}if(!r.ok){let t=await r.text();const m=t.match(/<p>(.*?)<\/p>/s);throw new Error(m?m[1]:t)}return r.json()}
+async function api(url,opt){let r=await fetch(url,opt);if(r.status==401){await askPin();r=await fetch(url,opt)}if(!r.ok){let t=await r.text();const m=t.match(/<p>(.*?)<\/p>/s);t=m?m[1]:t;const ta=document.createElement("textarea");ta.innerHTML=t;throw new Error(ta.value)}return r.json()}
 async function askPin(){const pin=prompt("Access PIN");await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({pin})})}
 const libEmoji=n=>{n=n.toLowerCase();return n.includes("movie")?"🎬":n.includes("tv")||n.includes("show")?"📺":n.includes("anime")?"🍥":n.includes("audio")||n.includes("book")?"🎧":n.includes("music")?"🎵":"📁"};
 async function init(){

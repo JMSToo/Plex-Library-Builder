@@ -2,3 +2,5 @@ flask
 waitress
 keyring
 paramiko
+truststore
+certifi
