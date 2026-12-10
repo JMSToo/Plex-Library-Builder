@@ -1906,18 +1906,6 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
    </div>
   </div>
  </section>
- <section class="pane want" data-col="want">
-  <div class="ph" onclick="toggleCol('want')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">🎯</span><div><h2>Want list</h2><div class="tag">What's on your list that you don't have yet</div></div></div>
-  <div class="body">
-   <div class="wl-in"><input id="wurl" placeholder="Paste a Letterboxd or IMDb list address" autocomplete="off" onkeydown="if(event.key=='Enter')wantCheck()">
-    <select id="wkind"><option value="movie">Movies</option><option value="tv">TV shows</option></select>
-    <button class="sbtn" onclick="wantCheck()">Check</button></div>
-   <div class="muted" style="margin:6px 2px"><span class="link" onclick="$('wtextwrap').style.display=$('wtextwrap').style.display=='none'?'block':'none'">or paste a list / CSV export</span></div>
-   <div id="wtextwrap" style="display:none"><textarea id="wtext" rows="5" placeholder="One per line, like: The Godfather (1972)&#10;Or paste a Letterboxd / IMDb CSV export"></textarea>
-    <label class="link" style="display:inline-block;margin-top:4px">📄 open a .csv file<input type="file" accept=".csv,.txt" style="display:none" onchange="wantFile(this.files[0])"></label></div>
-   <div id="wsum"></div><div id="wres"></div>
-  </div>
- </section>
  <section class="pane seed" data-col="seed">
   <div class="ph" onclick="toggleCol('seed')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">☁️</span><div><h2>Seedbox</h2><div class="tag">Your downloads in the cloud</div></div><span class="grow"></span><button class="btn" onclick="event.stopPropagation();load(cur);torrents()">↻ Refresh</button></div>
   <div class="body">
@@ -1929,6 +1917,18 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
    <div id="dlpanel"></div>
    <div class="crumbs" id="crumbs"></div>
    <div class="list"><div class="sorthead" id="sorthead"></div><div id="rows"><div class="row"><span></span><span class="muted">Loading...</span></div></div></div>
+  </div>
+ </section>
+ <section class="pane want" data-col="want">
+  <div class="ph" onclick="toggleCol('want')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">🎯</span><div><h2>Want list</h2><div class="tag">What's on your list that you don't have yet</div></div></div>
+  <div class="body">
+   <div class="wl-in"><input id="wurl" placeholder="Paste a Letterboxd or IMDb list address" autocomplete="off" onkeydown="if(event.key=='Enter')wantCheck()">
+    <select id="wkind"><option value="movie">Movies</option><option value="tv">TV shows</option></select>
+    <button class="sbtn" onclick="wantCheck()">Check</button></div>
+   <div class="muted" style="margin:6px 2px"><span class="link" onclick="$('wtextwrap').style.display=$('wtextwrap').style.display=='none'?'block':'none'">or paste a list / CSV export</span></div>
+   <div id="wtextwrap" style="display:none"><textarea id="wtext" rows="5" placeholder="One per line, like: The Godfather (1972)&#10;Or paste a Letterboxd / IMDb CSV export"></textarea>
+    <label class="link" style="display:inline-block;margin-top:4px">📄 open a .csv file<input type="file" accept=".csv,.txt" style="display:none" onchange="wantFile(this.files[0])"></label></div>
+   <div id="wsum"></div><div id="wres"></div>
   </div>
  </section>
  </div>
