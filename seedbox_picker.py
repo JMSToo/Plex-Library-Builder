@@ -1255,6 +1255,7 @@ def _text_items(text):
 
 
 _WANT_DISP = {}  # library key -> a readable name, for "closest match" hints
+_WANT_WHERE = {}  # library key -> where it lives when it isn't a normal movie (e.g. "Anime · Specials")
 WANTHAVE_PATH = os.path.join(APP_DIR, "wanthave.json")
 
 
@@ -1354,6 +1355,31 @@ def _plex_index(kind):
                             idx.setdefault(k, set()).add(y)
                             _WANT_DISP.setdefault(k, nm)
             count += 1
+    if kind == "movie":  # films kept as a special of a show (e.g. The End of Evangelion under the anime series)
+        for sec in secs:
+            if sec.get("type") != "show":
+                continue
+            try:
+                eps = get(f"/library/sections/{sec['key']}/all?type=4").get("MediaContainer", {}).get("Metadata", [])
+            except Exception as ex:
+                print(f"[want list] Plex specials in {sec.get('title')}: {ex}")
+                continue
+            for ep in eps:
+                if ep.get("parentIndex") not in (0, "0"):
+                    continue
+                y = ep.get("year") or (int(ep["originallyAvailableAt"][:4]) if (ep.get("originallyAvailableAt") or "")[:4].isdigit() else None)
+                where = f"{sec.get('title')} · {ep.get('grandparentTitle') or ''} specials".replace(" ·  specials", " · specials")
+                names = [ep.get("title")]
+                for m in ep.get("Media") or []:
+                    for part in m.get("Part") or []:
+                        names.append(_title_year((part.get("file") or "").replace("\\", "/").split("/")[-1])[0].replace(".", " ").replace("_", " "))
+                for t in names:
+                    k = _key(t or "")
+                    if len(k) >= 4:
+                        idx.setdefault(k, set()).add(y)
+                        _WANT_DISP.setdefault(k, f"{t} ({where})")
+                        _WANT_WHERE.setdefault(k, where)
+                count += 1
     return idx, count
 
 
@@ -1386,6 +1412,8 @@ def api_wantlist():
         k = _key(it["title"])
         years = idx.get(k)
         ok = bool(years) and year_ok(it["year"], years)
+        if ok and k in _WANT_WHERE:
+            it["where"] = _WANT_WHERE[k]
         if not ok and len(k) >= 6:  # "Hundreds of Beavers Extended Cut", "Title 2022 1080p ..." and the like
             for lk in keys:
                 if lk != k and (lk.startswith(k) or (len(lk) >= 6 and k.startswith(lk))) and year_ok(it["year"], idx[lk]):
@@ -2394,7 +2422,7 @@ function renderWant(){
  $("wtabs").innerHTML=[["missing","Missing"],["have","Have"],["all","All"]].map(([k,n])=>`<button class="${k==wantShow?"on":""}" onclick="wantShow='${k}';renderWant()">${n}</button>`).join("");
  const list=wantItems.filter(x=>wantShow=="all"||(wantShow=="have")==x.have);
  $("wres").innerHTML=list.length?`<div class="wlist">${list.map(x=>`<div class="wi ${x.have?"have":""}"><span class="n">${x.n}</span><span>${esc(x.title)} <span class="y">${x.year||""}</span>${x.close&&!x.have?`<span class="cl" title="Closest name in your library. If that's the same film, click Have it">≈ ${esc(x.close)}</span>`:""}</span>
-  <span class="wb">${x.have?`<span class="ok">✓ ${x.manual?"you have it":"in Plex"}</span><button class="mk" title="Not actually in Plex" onclick="wantMark(${x.n},false)">✕</button>`:`<button class="mk" title="I already have this" onclick="wantMark(${x.n},true)">✓ Have it</button><button onclick='wantFind(${esc(JSON.stringify(x.title+(x.year?" "+x.year:"")))})'>🔍 Find</button>`}</span></div>`).join("")}</div>`:'<div class="muted" style="padding:8px">Nothing here.</div>'}
+  <span class="wb">${x.have?`<span class="ok">✓ ${x.manual?"you have it":x.where?"in "+esc(x.where):"in Plex"}</span><button class="mk" title="Not actually in Plex" onclick="wantMark(${x.n},false)">✕</button>`:`<button class="mk" title="I already have this" onclick="wantMark(${x.n},true)">✓ Have it</button><button onclick='wantFind(${esc(JSON.stringify(x.title+(x.year?" "+x.year:"")))})'>🔍 Find</button>`}</span></div>`).join("")}</div>`:'<div class="muted" style="padding:8px">Nothing here.</div>'}
 async function wantMark(n,have){const x=wantItems.find(i=>i.n==n);if(!x)return;
  try{await api("/api/wantlist/mark",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:x.title,year:x.year,have})});
   x.have=have;x.manual=true;const h=wantItems.filter(i=>i.have).length;wantSummary(h)}catch(e){alert(e.message)}}
