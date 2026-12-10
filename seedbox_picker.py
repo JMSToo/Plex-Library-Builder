@@ -1435,6 +1435,9 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 @media (max-width:1000px){.wrap{grid-template-columns:1fr}.mid{flex-direction:row!important;height:auto!important;padding:14px 0!important}.pipe{width:100%!important;height:10px!important}}
 .pane{background:var(--panel);border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.35)}
 .pane.seed{border-top:3px solid var(--seed)}
+.pane.find{border-top:3px solid var(--seed2)}
+.find .ph .ic{filter:drop-shadow(0 0 10px rgba(76,201,240,.6))}
+.leftcol{display:flex;flex-direction:column;gap:14px;min-width:0}
 .pane.plex{border-top:3px solid var(--plex)}
 .ph{display:flex;align-items:center;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line);background:var(--panel2)}
 .ph .ic{font-size:30px;filter:drop-shadow(0 0 10px rgba(124,92,255,.6))}
@@ -1644,10 +1647,11 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 <section id="now" data-col="now"><div class="nh" onclick="toggleCol('now')"><button class="tog" title="Collapse / expand">▾</button><h2>⚡ Now</h2><span class="muted" id="nowsum">Your latest grabs and copies, from seedbox to Plex</span></div>
  <div id="nowbody"><div id="nowcards"></div><details id="findrawer" ontoggle="localStorage.finOpen=this.open?1:''"><summary id="finsum"></summary><div id="fincards"></div></details></div></section>
 <div class="wrap" id="wrap">
- <section class="pane seed" data-col="seed">
-  <div class="ph" onclick="toggleCol('seed')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">☁️</span><div><h2>Seedbox</h2><div class="tag">Your downloads in the cloud</div></div><span class="grow"></span><button class="btn" onclick="event.stopPropagation();load(cur);torrents()">↻ Refresh</button></div>
+ <div class="leftcol">
+ <section class="pane find" data-col="find" id="findpane" style="display:none">
+  <div class="ph" onclick="toggleCol('find')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">🔭</span><div><h2>Discover</h2><div class="tag">Trending and search on your trackers</div></div></div>
   <div class="body">
-   <div id="searchwrap" style="display:none">
+   <div id="searchwrap">
     <div class="disc" id="disc">
      <div class="dh"><b>🔥 <span class="hl" id="dtitle">Top movies</span></b><span class="muted" id="dsub">from the past day, on your trackers</span><span class="grow" style="flex:1"></span><span class="link" onclick="loadBrowse(true)" title="Fetch fresh results">↻</span></div>
      <div class="cats" id="cats"></div>
@@ -1660,6 +1664,11 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
     </form>
     <div id="sres"></div>
    </div>
+  </div>
+ </section>
+ <section class="pane seed" data-col="seed">
+  <div class="ph" onclick="toggleCol('seed')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">☁️</span><div><h2>Seedbox</h2><div class="tag">Your downloads in the cloud</div></div><span class="grow"></span><button class="btn" onclick="event.stopPropagation();load(cur);torrents()">↻ Refresh</button></div>
+  <div class="body">
    <div id="drop" style="display:none" onclick="document.getElementById('tfile').click()">
     <b>🧲 Drop .torrent files here</b> (or click) to start them on the seedbox
     <input type="file" id="tfile" accept=".torrent" multiple style="display:none" onchange="sendTorrents(this.files);this.value=''">
@@ -1670,6 +1679,7 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
    <div class="list"><div class="sorthead" id="sorthead"></div><div id="rows"><div class="row"><span></span><span class="muted">Loading...</span></div></div></div>
   </div>
  </section>
+ </div>
  <div class="mid" id="mid">
   <div class="pipe"><i></i><i></i><i></i><i></i></div>
   <button id="go" disabled onclick="openConfirm()"><span class="inner"><span class="arrow">➜</span><span id="gocount">Pick files</span><small>to Plex PC</small></span></button>
@@ -1732,7 +1742,7 @@ async function init(){
   d.ondragover=e=>{e.preventDefault();d.classList.add("over")};d.ondragleave=()=>d.classList.remove("over");
   d.ondrop=e=>{e.preventDefault();d.classList.remove("over");sendTorrents(e.dataTransfer.files)}}
  torrents();setInterval(torrents,5000);
- try{const se=await api("/api/search_enabled");if(se.enabled){$("searchwrap").style.display="block";loadBrowse()}}catch(e){}
+ try{const se=await api("/api/search_enabled");if(se.enabled){$("findpane").style.display="block";loadBrowse()}}catch(e){}
  applyCols();if(localStorage.finOpen)$("findrawer").open=true;
  renderSortHead();autos();setInterval(autos,3000);
  checkUpdate();setInterval(checkUpdate,10*60*1000);
@@ -1842,7 +1852,7 @@ async function saveSettings(){
  $("s_msg").innerHTML='<span class="muted">Saving...</span>';
  try{const r=await api("/api/settings",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({prowlarr_url:$("s_url").value,prowlarr_api_key:$("s_key").value,update_source:$("s_upd").value,seedbox_dirs:Object.fromEntries([...document.querySelectorAll(".sdir")].map(i=>[i.dataset.n,i.value]))})});
   $("s_msg").innerHTML=`<span class="ok">Saved.</span> ${esc(r.prowlarr||"")}`;
-  const se=await api("/api/search_enabled");if(se.enabled){$("searchwrap").style.display="block";autos();loadBrowse()}
+  const se=await api("/api/search_enabled");if(se.enabled){$("findpane").style.display="block";autos();loadBrowse()}
   checkUpdate();
  }catch(e){$("s_msg").innerHTML=`<span class="warn">${esc(e.message)}</span>`}
 }
