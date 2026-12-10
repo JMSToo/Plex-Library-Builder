@@ -1058,6 +1058,7 @@ def api_browse():
 import re as _re
 import html as _html
 import csv as _csv
+import difflib
 
 _YEAR_RE = _re.compile(r"^(.*?)[\s._(\[-]+((?:19|20)\d{2})(?:[\s._)\]-]|$)")
 _JUNK_RE = _re.compile(r"\b(2160p|1080p|720p|480p|bluray|blu-ray|web-?dl|webrip|remux|x26[45]|h\.?26[45]|hdr|uhd)\b", _re.I)
@@ -1253,6 +1254,22 @@ def _text_items(text):
     return items
 
 
+_WANT_DISP = {}  # library key -> a readable name, for "closest match" hints
+WANTHAVE_PATH = os.path.join(APP_DIR, "wanthave.json")
+
+
+def _load_marks():
+    try:
+        with open(WANTHAVE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _mark_key(title, year):
+    return f"{_key(title)}|{year or ''}"
+
+
 def _library_index(kinds):
     """Everything in the Plex folders of the given library kinds: {key: [years]}."""
     idx = {}
@@ -1273,6 +1290,7 @@ def _library_index(kinds):
                 k = _key(t.replace(".", " ").replace("_", " "))
                 if k:
                     idx.setdefault(k, set()).add(y)
+                    _WANT_DISP.setdefault(k, e.name)
                     count += 1
                 # a plain folder without a year (e.g. "A-C" or "Collections") may hold movies inside
                 if depth < 2 and y is None and e.is_dir() and not e.name.lower().startswith("season"):
@@ -1316,13 +1334,25 @@ def _plex_index(kind):
         if sec.get("type") != want_type:
             continue
         try:
-            items = get(f"/library/sections/{sec['key']}/all").get("MediaContainer", {}).get("Metadata", [])
+            items = get(f"/library/sections/{sec['key']}/all?includeGuids=1").get("MediaContainer", {}).get("Metadata", [])
         except Exception as ex:
             print(f"[want list] Plex section {sec.get('title')}: {ex}")
             continue
         for it in items:
-            for t in {it.get("title"), it.get("originalTitle")} - {None, ""}:
-                idx.setdefault(_key(t), set()).add(it.get("year"))
+            for t in {it.get("title"), it.get("originalTitle"), it.get("titleSort")} - {None, ""}:
+                k = _key(t)
+                idx.setdefault(k, set()).add(it.get("year"))
+                _WANT_DISP.setdefault(k, f"{it.get('title')} ({it.get('year')})")
+            # also the file and folder names, in case Plex matched a file to the wrong movie
+            for m in it.get("Media") or []:
+                for part in m.get("Part") or []:
+                    f = (part.get("file") or "").replace("\\", "/")
+                    for nm in f.split("/")[-2:]:
+                        t, y = _title_year(nm)
+                        k = _key(t.replace(".", " ").replace("_", " "))
+                        if len(k) >= 3:
+                            idx.setdefault(k, set()).add(y)
+                            _WANT_DISP.setdefault(k, nm)
             count += 1
     return idx, count
 
@@ -1344,13 +1374,55 @@ def api_wantlist():
     pidx, pcount = _plex_index(kind)
     for k, ys in (pidx or {}).items():
         idx.setdefault(k, set()).update(ys)
+    marks = _load_marks()
+    keys = list(idx)
+    by_len = sorted(keys)
+
+    def year_ok(y, years):
+        return y is None or None in years or any(abs(y - x) <= 1 for x in years if x)
+
     have = 0
     for it in items:
-        years = idx.get(_key(it["title"]))
-        ok = bool(years) and (it["year"] is None or None in years or any(abs(it["year"] - y) <= 1 for y in years if y))
+        k = _key(it["title"])
+        years = idx.get(k)
+        ok = bool(years) and year_ok(it["year"], years)
+        if not ok and len(k) >= 6:  # "Hundreds of Beavers Extended Cut", "Title 2022 1080p ..." and the like
+            for lk in keys:
+                if lk != k and (lk.startswith(k) or (len(lk) >= 6 and k.startswith(lk))) and year_ok(it["year"], idx[lk]):
+                    ok = True
+                    break
+        mk = marks.get(_mark_key(it["title"], it["year"]))
+        if mk is not None:
+            it["manual"] = True
+            ok = bool(mk)
         it["have"] = ok
         have += ok
+        if not ok and k:
+            close = difflib.get_close_matches(k, by_len, n=1, cutoff=0.82)
+            if close:
+                it["close"] = _WANT_DISP.get(close[0], close[0])
     return jsonify(items=items, have=have, total=len(items), scanned=scanned, plex=pcount if pidx is not None else None)
+
+
+@app.post("/api/wantlist/mark")
+def api_wantlist_mark():
+    """Remember "I have this" (or "I don't") for a list title the automatic check got wrong."""
+    b = request.get_json(force=True) or {}
+    title = (b.get("title") or "").strip()
+    if not title:
+        abort(400, "No title")
+    year = b.get("year")
+    marks = _load_marks()
+    k = _mark_key(title, year)
+    if b.get("have") is None:
+        marks.pop(k, None)
+    else:
+        marks[k] = bool(b.get("have"))
+    tmp = WANTHAVE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(marks, f, indent=1)
+    os.replace(tmp, WANTHAVE_PATH)
+    return jsonify(ok=True)
 
 
 def load_auto():
@@ -1865,6 +1937,8 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 .wlist{max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:12px}
 .wi{display:grid;grid-template-columns:34px 1fr auto;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid #1b2232;font-size:13px}
 .wi .n{color:#4b5468;font-size:11px;text-align:right}.wi .y{color:var(--mut)}
+.wi .cl{display:block;font-size:11px;color:var(--plex2);opacity:.8;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wi .wb{display:flex;gap:6px;align-items:center}.wi button.mk{background:transparent;border:1px solid #2c3550;color:var(--mut)}.wi button.mk:hover{background:var(--ok);color:#0b0e14;border-color:var(--ok)}
 .wi.have{opacity:.55}.wi .ok{color:var(--ok);font-size:12px}
 .wi button{background:#253047;color:var(--txt);border:0;border-radius:9px;padding:5px 10px;cursor:pointer;font-size:12px}.wi button:hover{background:var(--seed);color:#0b0e14}
 .find .ph .ic{filter:drop-shadow(0 0 10px rgba(76,201,240,.6))}
@@ -2308,17 +2382,22 @@ async function wantCheck(){
  const text=$("wtext").value,useText=$("wtextwrap").style.display!="none"&&text.trim(),url=useText?"":$("wurl").value.trim();if(url)localStorage.wurl=url;
  $("wsum").innerHTML='<div class="muted" style="margin:10px 2px">🎯 Reading the list and checking your Plex folders... (big lists take a minute)</div>';$("wres").innerHTML="";
  try{const d=await api("/api/wantlist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,text:useText?text:"",kind:$("wkind").value})});
-  wantItems=d.items.map((x,i)=>({...x,n:i+1}));const pct=d.total?Math.round(100*d.have/d.total):0;
-  $("wsum").innerHTML=`<div class="wsum"><div class="wring" style="background:conic-gradient(var(--ok) ${pct}%,#253047 0)"><span>${pct}%</span></div>
-   <div><b>You have ${d.have} of ${d.total}</b><div class="muted">${d.total-d.have} still to get · checked ${d.plex!=null?d.plex+" titles in Plex and ":""}${d.scanned} items in your Plex folders</div></div>
-   <span style="flex:1"></span><div class="pills wtabs" id="wtabs"></div></div>`;renderWant();
+  wantItems=d.items.map((x,i)=>({...x,n:i+1}));wantD=d;wantSummary(d.have);
  }catch(e){$("wsum").innerHTML=`<div class="warn" style="margin:10px 2px">${esc(e.message)}</div>`;if(/Ctrl\+A/.test(e.message)){$("wtextwrap").style.display="block";$("wtext").focus()}}
 }
+let wantD=null;
+function wantSummary(have){const d=wantD;if(!d)return;const pct=d.total?Math.round(100*have/d.total):0;
+  $("wsum").innerHTML=`<div class="wsum"><div class="wring" style="background:conic-gradient(var(--ok) ${pct}%,#253047 0)"><span>${pct}%</span></div>
+   <div><b>You have ${have} of ${d.total}</b><div class="muted">${d.total-have} still to get · checked ${d.plex!=null?d.plex+" titles in Plex and ":""}${d.scanned} items in your Plex folders</div></div>
+   <span style="flex:1"></span><div class="pills wtabs" id="wtabs"></div></div>`;renderWant()}
 function renderWant(){
  $("wtabs").innerHTML=[["missing","Missing"],["have","Have"],["all","All"]].map(([k,n])=>`<button class="${k==wantShow?"on":""}" onclick="wantShow='${k}';renderWant()">${n}</button>`).join("");
  const list=wantItems.filter(x=>wantShow=="all"||(wantShow=="have")==x.have);
- $("wres").innerHTML=list.length?`<div class="wlist">${list.map(x=>`<div class="wi ${x.have?"have":""}"><span class="n">${x.n}</span><span>${esc(x.title)} <span class="y">${x.year||""}</span></span>
-  ${x.have?'<span class="ok">✓ in Plex</span>':`<button onclick='wantFind(${esc(JSON.stringify(x.title+(x.year?" "+x.year:"")))})'>🔍 Find</button>`}</div>`).join("")}</div>`:'<div class="muted" style="padding:8px">Nothing here.</div>'}
+ $("wres").innerHTML=list.length?`<div class="wlist">${list.map(x=>`<div class="wi ${x.have?"have":""}"><span class="n">${x.n}</span><span>${esc(x.title)} <span class="y">${x.year||""}</span>${x.close&&!x.have?`<span class="cl" title="Closest name in your library. If that's the same film, click Have it">≈ ${esc(x.close)}</span>`:""}</span>
+  <span class="wb">${x.have?`<span class="ok">✓ ${x.manual?"you have it":"in Plex"}</span><button class="mk" title="Not actually in Plex" onclick="wantMark(${x.n},false)">✕</button>`:`<button class="mk" title="I already have this" onclick="wantMark(${x.n},true)">✓ Have it</button><button onclick='wantFind(${esc(JSON.stringify(x.title+(x.year?" "+x.year:"")))})'>🔍 Find</button>`}</span></div>`).join("")}</div>`:'<div class="muted" style="padding:8px">Nothing here.</div>'}
+async function wantMark(n,have){const x=wantItems.find(i=>i.n==n);if(!x)return;
+ try{await api("/api/wantlist/mark",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title:x.title,year:x.year,have})});
+  x.have=have;x.manual=true;const h=wantItems.filter(i=>i.have).length;wantSummary(h)}catch(e){alert(e.message)}}
 function wantFind(q){const st=colState();if(st.find){toggleCol("find")}
  const i=libForCat($("wkind").value=="tv"?"tv":"movies");if(i>=0&&libs[i]!==lib)pickLib(i);
  $("q").value=q;$("qcat").value=$("wkind").value=="tv"?"tv":"movies";doSearch();$("findpane").scrollIntoView({behavior:"smooth",block:"start"})}
