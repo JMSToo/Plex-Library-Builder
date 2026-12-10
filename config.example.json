@@ -1,0 +1,43 @@
+{
+  "seedbox": {
+    "protocol": "ftps",
+    "host": "YOURNAME.cloud.seedboxes.cc",
+    "port": 9979,
+    "username": "YOURNAME",
+    "remote_root": "/",
+    "allow_untrusted_certificate": false,
+    "downloads_dir": "/files",
+    "watch_dir": "/torrents_blackhole"
+  },
+  "rutorrent": {
+    "url": "https://YOURNAME-rutorrent.cloud.seedboxes.cc",
+    "separate_login": false,
+    "username": ""
+  },
+  "libraries": {
+    "Movies": {
+      "paths": [
+        "D:\\Media\\Movies"
+      ],
+      "plex_section_id": ""
+    },
+    "TV Shows": {
+      "paths": [
+        "D:\\Media\\TV"
+      ],
+      "plex_section_id": ""
+    }
+  },
+  "plex": {
+    "url": "http://127.0.0.1:32400",
+    "token": ""
+  },
+  "listen_host": "0.0.0.0",
+  "listen_port": 8765,
+  "access_pin": "",
+  "prowlarr": {
+    "url": "",
+    "api_key": ""
+  },
+  "update_source": "github:mcmahaaj/seedbox-picker"
+}
