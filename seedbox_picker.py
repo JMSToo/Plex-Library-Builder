@@ -1402,7 +1402,23 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 .auto{background:#1a2030;border-radius:12px;padding:9px 12px;margin:6px 0;font-size:13px;display:grid;grid-template-columns:1fr auto;gap:4px 10px}
 .auto .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .auto .d{grid-column:1/3;font-family:Consolas,monospace;font-size:11px;color:var(--mut);word-break:break-all}
-#upd{display:none;position:fixed;right:18px;bottom:18px;z-index:8;background:linear-gradient(90deg,var(--seed),var(--plex));color:#0b0e14;font-weight:700;border:0;border-radius:14px;padding:12px 16px;cursor:pointer;box-shadow:0 10px 30px rgba(0,0,0,.5)}
+#upd{display:none;position:fixed;left:16px;top:14px;z-index:8;background:linear-gradient(90deg,var(--seed),var(--seed2),var(--plex2),var(--plex));background-size:300% 100%;color:#0b0e14;font-weight:800;font-size:14px;border:0;border-radius:999px;padding:10px 18px;cursor:pointer;box-shadow:0 0 0 3px rgba(255,205,87,.25),0 8px 30px rgba(0,0,0,.5);animation:updglow 2.2s ease-in-out infinite,updslide 6s linear infinite}
+#upd:hover{transform:scale(1.05)}
+@keyframes updglow{50%{box-shadow:0 0 0 6px rgba(255,205,87,.35),0 0 30px rgba(229,160,13,.6)}}
+@keyframes updslide{to{background-position:300% 0}}
+/* collapsible sections */
+.tog{background:none;border:0;color:var(--mut);font-size:16px;cursor:pointer;padding:4px 8px;border-radius:8px;transition:transform .2s}
+.tog:hover{color:var(--txt);background:#253047}
+.collapsed .tog{transform:rotate(-90deg)}
+.pane.collapsed>.body{display:none}.pane.collapsed>.ph{border-bottom:0}
+.pane>.ph{cursor:pointer}
+#now.collapsed #nowbody{display:none}
+#now .nh{cursor:pointer}
+/* search clear */
+.qbox{position:relative;flex:1;display:flex}
+.qbox input{padding-right:38px!important}
+#qclear{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;border:0;background:#253047;color:var(--txt);cursor:pointer;display:none;font-size:13px}
+#qclear:hover{background:var(--warn);color:#111}
 .ver{position:fixed;left:14px;bottom:10px;font-size:11px;color:#4b5468}
 .row .dt{text-align:right;color:var(--mut);font-size:12px}
 .sorthead{display:grid;grid-template-columns:30px 1fr 80px 92px;gap:8px;padding:6px 10px;font-size:12px;color:var(--mut);border-bottom:1px solid var(--line);background:#141a26;position:sticky;top:0;z-index:1}
@@ -1414,7 +1430,27 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 #now .nh h2{margin:0;font-size:16px}
 #nowcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:10px}
 .nc{background:linear-gradient(135deg,rgba(124,92,255,.12),rgba(229,160,13,.10));border:1px solid #2c3550;border-radius:16px;padding:12px 14px;position:relative;overflow:hidden}
-.nc.live{box-shadow:0 0 0 1px rgba(124,92,255,.35),0 0 24px rgba(124,92,255,.15)}
+.nc.live{border-color:transparent;background:linear-gradient(#141a28,#141a28) padding-box,linear-gradient(90deg,var(--seed),var(--seed2),var(--plex2),var(--plex),var(--seed)) border-box;background-size:100% 100%,300% 100%;border:2px solid transparent;animation:livebord 3s linear infinite,liveglow 2s ease-in-out infinite}
+.nc.live.cping{animation:livebord 1.5s linear infinite,liveglowp 2s ease-in-out infinite}
+@keyframes livebord{to{background-position:0 0,300% 0}}
+@keyframes liveglow{0%,100%{box-shadow:0 0 14px rgba(124,92,255,.25)}50%{box-shadow:0 0 30px rgba(76,201,240,.45)}}
+@keyframes liveglowp{0%,100%{box-shadow:0 0 14px rgba(229,160,13,.25)}50%{box-shadow:0 0 30px rgba(255,205,87,.5)}}
+.nc .livetag{display:inline-block;font-size:10px;font-weight:800;letter-spacing:1px;padding:2px 7px;border-radius:999px;margin-right:6px;vertical-align:2px;background:var(--seed2);color:#0b0e14}
+.nc.cping .livetag{background:var(--plex2)}
+.nc .livetag::before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:#0b0e14;margin-right:5px;vertical-align:1px;animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.2}}
+.step.act .ic{animation:bob 1.2s ease-in-out infinite}
+@keyframes bob{50%{transform:translateY(-3px)}}
+.step.act .mini>div{background-size:200% 100%!important;animation:barflow 1.2s linear infinite}
+@keyframes barflow{to{background-position:-200% 0}}
+.nc.fin{opacity:.6;background:#151b28;padding:8px 12px}.nc.fin:hover{opacity:1}
+.nc.fin .steps{margin:6px 0 4px}.nc.fin .step{padding:4px 6px}.nc.fin .step .ic{display:inline;font-size:13px;margin-right:4px}
+#findrawer{margin-top:10px}
+#findrawer summary{cursor:pointer;color:var(--mut);font-size:13px;padding:6px 2px;user-select:none;list-style:none}
+#findrawer summary::before{content:"▸ ";}#findrawer[open] summary::before{content:"▾ ";}
+#findrawer summary:hover{color:var(--txt)}
+#fincards{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:8px;margin-top:6px}
+.nonelive{color:var(--mut);font-size:13px;padding:4px 2px}
 .nc .tt{font-weight:600;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding-right:60px}
 .nc .x{position:absolute;right:12px;top:10px;font-size:12px}
 .steps{display:grid;grid-template-columns:1fr 18px 1fr 18px 1fr;align-items:center;gap:4px;margin:10px 0 6px}
@@ -1443,14 +1479,15 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 </style></head><body>
 <div class="top"><button class="btn" style="position:absolute;right:18px;top:16px" onclick="openSettings()">⚙ Settings</button><h1><span class="s">☁ Seedbox</span> &nbsp;➜&nbsp; <span class="p">🖥 Plex PC</span></h1></div>
 <div class="sub">Pick on the left · choose where it goes on the right · hit the button in the middle. Nothing is ever deleted or overwritten.</div>
-<section id="now"><div class="nh"><h2>⚡ Now</h2><span class="muted">Your latest grabs and copies, from seedbox to Plex</span></div><div id="nowcards"></div></section>
+<section id="now" data-col="now"><div class="nh" onclick="toggleCol('now')"><button class="tog" title="Collapse / expand">▾</button><h2>⚡ Now</h2><span class="muted" id="nowsum">Your latest grabs and copies, from seedbox to Plex</span></div>
+ <div id="nowbody"><div id="nowcards"></div><details id="findrawer" ontoggle="localStorage.finOpen=this.open?1:''"><summary id="finsum"></summary><div id="fincards"></div></details></div></section>
 <div class="wrap" id="wrap">
- <section class="pane seed">
-  <div class="ph"><span class="ic">☁️</span><div><h2>Seedbox</h2><div class="tag">Your downloads in the cloud</div></div><span class="grow"></span><button class="btn" onclick="load(cur);torrents()">↻ Refresh</button></div>
+ <section class="pane seed" data-col="seed">
+  <div class="ph" onclick="toggleCol('seed')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">☁️</span><div><h2>Seedbox</h2><div class="tag">Your downloads in the cloud</div></div><span class="grow"></span><button class="btn" onclick="event.stopPropagation();load(cur);torrents()">↻ Refresh</button></div>
   <div class="body">
    <div id="searchwrap" style="display:none">
     <form class="search" onsubmit="event.preventDefault();doSearch()">
-     <input id="q" placeholder="🔍 Search TorrentLeech &amp; IPTorrents..." autocomplete="off">
+     <span class="qbox"><input id="q" placeholder="🔍 Search TorrentLeech &amp; IPTorrents..." autocomplete="off" oninput="qClearShow()"><button type="button" id="qclear" title="Clear search and results" onclick="clearSearch()">✕</button></span>
      <select id="qcat"><option value="">All</option><option value="movies">Movies</option><option value="tv">TV</option><option value="audio">Audio</option></select>
      <button class="sbtn">Search</button>
     </form>
@@ -1471,8 +1508,8 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
   <button id="go" disabled onclick="openConfirm()"><span class="inner"><span class="arrow">➜</span><span id="gocount">Pick files</span><small>to Plex PC</small></span></button>
   <div class="pipe"><i></i><i></i><i></i><i></i></div>
  </div>
- <section class="pane plex">
-  <div class="ph"><span class="ic">🖥️</span><div><h2>Plex PC</h2><div class="tag">Where your files will land</div></div></div>
+ <section class="pane plex" data-col="plex">
+  <div class="ph" onclick="toggleCol('plex')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">🖥️</span><div><h2>Plex PC</h2><div class="tag">Where your files will land</div></div></div>
   <div class="body">
    <div class="lbl">1 · Library</div><div class="libs" id="libs"></div>
    <div class="lbl">2 · Drive</div><div id="drives"></div>
@@ -1529,18 +1566,24 @@ async function init(){
   d.ondrop=e=>{e.preventDefault();d.classList.remove("over");sendTorrents(e.dataTransfer.files)}}
  torrents();setInterval(torrents,5000);
  try{const se=await api("/api/search_enabled");if(se.enabled)$("searchwrap").style.display="block"}catch(e){}
+ applyCols();if(localStorage.finOpen)$("findrawer").open=true;
  renderSortHead();autos();setInterval(autos,3000);
  checkUpdate();setInterval(checkUpdate,10*60*1000);
 }
 let lastResults=[];
+function qClearShow(){$("qclear").style.display=($("q").value||lastResults.length||$("sres").innerHTML)?"block":"none"}
+function clearSearch(){$("q").value="";lastResults=[];$("sres").innerHTML="";qClearShow();$("q").focus()}
+function colState(){try{return JSON.parse(localStorage.collapsed||"{}")}catch(e){return{}}}
+function applyCols(){const st=colState();document.querySelectorAll("[data-col]").forEach(el=>el.classList.toggle("collapsed",!!st[el.dataset.col]))}
+function toggleCol(k){const st=colState();st[k]=!st[k];localStorage.collapsed=JSON.stringify(st);applyCols()}
 async function doSearch(){
  const q=$("q").value.trim();if(!q)return;
- $("sres").innerHTML='<div class="muted" style="padding:10px">🔎 Searching your trackers...</div>';
+ $("sres").innerHTML='<div class="muted" style="padding:10px">🔎 Searching your trackers...</div>';qClearShow();
  try{const d=await api("/api/search?"+new URLSearchParams({q,cat:$("qcat").value}));lastResults=d.results;
   $("sres").innerHTML=d.results.length?d.results.map((r,i)=>`<div class="res"><div class="t"><div title="${esc(r.title)}">${esc(r.title)}</div>
    <div class="meta"><span class="ix">${esc(r.indexer)}</span>${esc(r.cats.join(" · "))}${r.date?" · "+new Date(r.date).toLocaleDateString():""}</div></div>
    <span class="sz">${fmt(r.size)}</span><span class="seed" title="seeders / leechers">▲${r.seeders}</span>
-   <button class="get" id="get${i}" onclick="grab(${i})">Get</button></div>`).join(""):'<div class="muted" style="padding:10px">No results.</div>';
+   <button class="get" id="get${i}" onclick="grab(${i})">Get</button></div>`).join(""):'<div class="muted" style="padding:10px">No results.</div>';qClearShow();
  }catch(e){$("sres").innerHTML=`<div class="warn" style="padding:10px">${esc(e.message)}</div>`}
 }
 async function grab(i){
@@ -1568,7 +1611,7 @@ function renderNow(){
   const s1=dl?stepHtml("act","⬇",`On seedbox ${a.pct!=null?a.pct+"%":"(starting...)"}`+(a.down_rate?`<br><span class="muted">${fmt(a.down_rate)}/s</span>`:""),a.pct,true):stepHtml(cx?"":"ok","☁","Downloaded");
   const s2=cp?stepHtml("act cp","🚚",`Copying ${a.copy_pct||0}%`,a.copy_pct,true):ok?stepHtml("ok","🚚","Copied"):bad?stepHtml("bad","⚠️","Problem"):stepHtml("","🚚","Copy to Plex");
   const s3=ok?stepHtml("ok",libEmoji(a.library),"In Plex"):stepHtml("",libEmoji(a.library),a.library);
-  cards.push({live:dl||cp,t:a.added,html:`<div class="nc ${dl||cp?"live":""}"><div class="tt" title="${esc(a.title||a.name)}">${esc(a.name)}</div>
+  cards.push({live:dl||cp,t:a.added,html:`<div class="nc ${dl||cp?"live":"fin"} ${cp?"cping":""}"><div class="tt" title="${esc(a.title||a.name)}">${dl?'<span class="livetag">DOWNLOADING</span>':cp?'<span class="livetag">COPYING</span>':""}${esc(a.name)}</div>
    <span class="x">${dl?`<span class="link" onclick="cancelAuto('${a.id}')">cancel</span>`:cx?'<span class="muted">cancelled</span>':""}</span>
    <div class="steps">${s1}<span class="ar">➜</span>${s2}<span class="ar">➜</span>${s3}</div>
    <div class="d">→ ${esc(a.dest)}${a.note&&!ok?" · "+esc(a.note):""}</div></div>`});
@@ -1580,13 +1623,18 @@ function renderNow(){
   const name=j.items.length==1?j.items[0].split("/").pop():`${j.items.length} items`;
   const s2=live?stepHtml("act cp","🚚",`Copying ${pct}%`,pct,true):j.status=="done"?stepHtml("ok","🚚","Copied"):stepHtml("bad","⚠️","Problem");
   const s3=j.status=="done"?stepHtml("ok",libEmoji(j.library),"In Plex"):stepHtml("",libEmoji(j.library),j.library);
-  cards.push({live,t:j.started,html:`<div class="nc ${live?"live":""}"><div class="tt" title="${esc(name)}">${esc(name)}</div>
+  cards.push({live,t:j.started,html:`<div class="nc ${live?"live cping":"fin"}"><div class="tt" title="${esc(name)}">${live?'<span class="livetag">COPYING</span>':""}${esc(name)}</div>
    <div class="steps">${stepHtml("ok","☁","On seedbox")}<span class="ar">➜</span>${s2}<span class="ar">➜</span>${s3}</div>
    <div class="d">→ ${esc(j.dest)}${j.current&&live?" · now: "+esc(j.current):""}</div></div>`});
  }
  cards.sort((a,b)=>(b.live-a.live)||(b.t-a.t));
  $("now").style.display=cards.length?"block":"none";
- $("nowcards").innerHTML=cards.slice(0,8).map(c=>c.html).join("");
+ const live=cards.filter(c=>c.live),fin=cards.filter(c=>!c.live).slice(0,12);
+ $("nowcards").innerHTML=live.length?live.map(c=>c.html).join(""):'<div class="nonelive">Nothing moving right now.</div>';
+ $("findrawer").style.display=fin.length?"block":"none";
+ $("finsum").textContent=`Finished recently (${fin.length})`;
+ $("fincards").innerHTML=fin.map(c=>c.html).join("");
+ $("nowsum").textContent=live.length?`${live.length} moving now`+(fin.length?` · ${fin.length} finished`:""):`${fin.length} finished recently`;
 }
 async function cancelAuto(id){if(!confirm("Stop auto-copying this one? (The download on the seedbox is left alone.)"))return;
  await api("/api/auto/cancel",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id})});autos()}
