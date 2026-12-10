@@ -92,6 +92,9 @@ def get_password(cfg, reset=False, account=None, label="Seedbox"):
         pw = keyring.get_password(KEYRING_SERVICE, account)
         if pw:
             return pw
+    if is_hidden():
+        print(f"No saved {label} password; run start.bat once to enter it.")
+        sys.exit(1)
     pw = getpass.getpass(f"{label} password for {account} (input hidden): ")
     if keyring:
         keyring.set_password(KEYRING_SERVICE, account, pw)
@@ -983,7 +986,8 @@ def auto_copy_loop():
 # (e.g. a shared folder like \\MAINPC\seedbox-picker).
 # --------------------------------------------------------------------------
 
-UPDATE_FILES = ["seedbox_picker.py", "requirements.txt", "README.md", "config.example.json", "VERSION"]
+UPDATE_FILES = ["seedbox_picker.py", "requirements.txt", "README.md", "config.example.json", "VERSION",
+                "update.bat", "stop.bat"]
 VERSION_PATH = os.path.join(APP_DIR, "VERSION")
 RESTART_CODE = 3
 
@@ -1090,8 +1094,79 @@ def api_update_apply():
     except Exception as ex:
         abort(500, f"Update failed, nothing was changed: {ex}")
     print(f"Updated to {latest}. Restarting...")
-    threading.Timer(1.5, lambda: os._exit(RESTART_CODE)).start()
+    threading.Timer(1.5, restart_self).start()
     return jsonify(ok=True, version=latest)
+
+
+# --------------------------------------------------------------------------
+# Running in the background (Windows): hidden, starts with Windows, restarts itself
+# --------------------------------------------------------------------------
+
+LOG_PATH = os.path.join(APP_DIR, "app.log")
+IS_WINDOWS = os.name == "nt"
+
+
+def is_hidden():
+    return "--background" in sys.argv
+
+
+def pythonw_path():
+    exe = sys.executable
+    cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    return cand if os.path.exists(cand) else exe
+
+
+def startup_vbs_path():
+    return os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup",
+                        "Seedbox Picker.vbs")
+
+
+def install_autostart():
+    """Start hidden with Windows (a small script in your Startup folder)."""
+    vbs = ('Set sh = CreateObject("WScript.Shell")\r\n'
+           f'sh.CurrentDirectory = "{APP_DIR}"\r\n'
+           f'sh.Run """{pythonw_path()}"" ""{os.path.join(APP_DIR, "seedbox_picker.py")}"" --background", 0, False\r\n')
+    path = startup_vbs_path()
+    old = open(path, encoding="utf-8").read() if os.path.exists(path) else None
+    if old != vbs:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(vbs)
+    return path
+
+
+def launch_background():
+    import subprocess
+    flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    subprocess.Popen([pythonw_path(), os.path.join(APP_DIR, "seedbox_picker.py"), "--background"],
+                     cwd=APP_DIR, creationflags=flags, close_fds=True)
+
+
+def port_in_use(port):
+    import socket
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        return s.connect_ex(("127.0.0.1", port)) == 0
+
+
+def install_requirements():
+    import subprocess
+    try:
+        subprocess.run([sys.executable if not sys.executable.lower().endswith("pythonw.exe")
+                        else os.path.join(os.path.dirname(sys.executable), "python.exe"),
+                        "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "-r",
+                        os.path.join(APP_DIR, "requirements.txt")],
+                       cwd=APP_DIR, timeout=600, creationflags=0x08000000 if IS_WINDOWS else 0)
+    except Exception as ex:
+        print(f"pip install failed: {ex}")
+
+
+def restart_self():
+    """After an update: install any new requirements, then start the new version."""
+    if is_hidden():
+        install_requirements()
+        launch_background()
+        os._exit(0)
+    os._exit(RESTART_CODE)  # start.bat's loop restarts the console version
 
 
 def startup_update():
@@ -1102,7 +1177,7 @@ def startup_update():
             _, fetch = update_latest()
             apply_update(fetch())
             print("Updated. Restarting...")
-            sys.exit(RESTART_CODE)
+            restart_self()
         except SystemExit:
             raise
         except Exception as ex:
@@ -1625,7 +1700,21 @@ init();
 
 def main():
     global CFG, PASSWORD
+    if is_hidden():
+        log = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = log
+        print(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} starting in background ====")
     CFG = load_config()
+    if is_hidden():  # after a self-restart the old copy may still be letting go of the port
+        for _ in range(20):
+            if not port_in_use(CFG["listen_port"]):
+                break
+            time.sleep(1)
+    if port_in_use(CFG["listen_port"]):
+        print(f"Seedbox Picker is already running. Open http://localhost:{CFG['listen_port']}")
+        if not is_hidden() and "--console" not in sys.argv:
+            print("(To restart it, run stop.bat first.)")
+        return
     print(f"Seedbox Picker version {current_version()}")
     startup_update()
     PASSWORD = get_password(CFG, reset="--reset-password" in sys.argv)
@@ -1678,6 +1767,16 @@ def main():
     if pending:
         print(f"{len(pending)} grabbed download(s) waiting to auto-copy.")
     port = CFG["listen_port"]
+    if IS_WINDOWS and not is_hidden() and "--console" not in sys.argv:
+        try:
+            path = install_autostart()
+            launch_background()
+            print("\n✓ Seedbox Picker is now running in the background, and will start by itself with Windows.")
+            print(f"  Open http://localhost:{port} here, or http://<this-PC's-IP>:{port} from your other PC.")
+            print("  You can close this window. To stop it, run stop.bat. Log: app.log")
+            return
+        except Exception as ex:
+            print(f"Couldn't switch to background mode ({ex}); running in this window instead.")
     print(f"\nOpen http://localhost:{port} on this PC, or http://<this-PC's-IP>:{port} from your other computer.")
     print("Close this window to stop the app.\n")
     from waitress import serve  # production-grade server that works well on Windows

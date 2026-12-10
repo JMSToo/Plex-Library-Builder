@@ -41,6 +41,13 @@ suggests folders that already exist there (handy for adding an episode to a show
 you already have, e.g. `Some Show/Season 02`). The copy refuses to start if the
 drive doesn't have room plus 1 GB spare.
 
+## Runs in the background
+
+After the first `start.bat` (where you enter your seedbox password once), the app
+moves itself to the background, with no window, and adds itself to Windows startup,
+so it's always running. `stop.bat` stops it; `app.log` has its log. Running
+`start.bat --console` runs it in a window instead (handy for troubleshooting).
+
 ## Using it from your main computer (no RustDesk needed day to day)
 
 After the one-time setup above, make it start by itself on the Plex PC:
