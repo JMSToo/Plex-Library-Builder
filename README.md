@@ -26,7 +26,7 @@ list during setup, and shows you exactly what will be copied before it starts.
 
 ## Install (about 5 minutes)
 
-1. On the Plex PC, open https://github.com/mcmahaaj/seedbox-picker
+1. On the Plex PC, open https://github.com/JMSToo/Plex-Library-Builder
 2. Click the green **Code** button, then **Download ZIP**.
 3. Unzip it somewhere permanent, for example `C:\SeedboxPicker`
    (not inside Downloads or Program Files).

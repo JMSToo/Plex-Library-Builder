@@ -38,7 +38,7 @@ from flask import Flask, jsonify, request, Response, abort
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
-DEFAULT_UPDATE_SOURCE = "github:mcmahaaj/seedbox-picker"
+DEFAULT_UPDATE_SOURCE = "github:JMSToo/Plex-Library-Builder"
 KEYRING_SERVICE = "seedbox-picker"
 
 # --------------------------------------------------------------------------
