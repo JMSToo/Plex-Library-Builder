@@ -1028,12 +1028,20 @@ def _key(title):
     return _re.sub(r"[^a-z0-9]+", "", t)
 
 
+_LAST_HTTP = {}
+
+
 def _http_text(url, timeout=30):
     req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9"})
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9", "Upgrade-Insecure-Requests": "1",
+        "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none", "Sec-Fetch-User": "?1"})
     with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
-        return r.read().decode("utf-8", "replace")
+        body = r.read().decode("utf-8", "replace")
+        _LAST_HTTP.update(url=url, status=r.status, size=len(body))
+        print(f"[want list] GET {url} -> {r.status}, {len(body)} bytes")
+        return body
 
 
 def _letterboxd_items(url):
@@ -1074,6 +1082,10 @@ def _letterboxd_items(url):
     return items
 
 
+IMDB_PASTE_TIP = ("IMDb blocks apps from reading lists directly. Easy workaround: open the list in your browser, "
+                  "press Ctrl+A then Ctrl+C, click \"or paste a list\" below and paste it with Ctrl+V.")
+
+
 def _imdb_items(url):
     m = _re.search(r"imdb\.com/(?:[a-z]{2}/)?list/(ls\d+)", url)
     if not m:
@@ -1093,14 +1105,18 @@ def _imdb_items(url):
             for v in o:
                 walk(v, found)
 
+    host = "https://www.imdb.com"
     for page in range(1, 41):
         try:
-            html_ = _http_text(f"https://www.imdb.com/list/{m.group(1)}/" + (f"?page={page}" if page > 1 else ""))
+            html_ = _http_text(f"{host}/list/{m.group(1)}/" + (f"?page={page}" if page > 1 else ""))
+            if page == 1 and "__NEXT_DATA__" not in html_ and "ld+json" not in html_:
+                host = "https://m.imdb.com"  # the phone site sometimes answers when the main one won't
+                html_ = _http_text(f"{host}/list/{m.group(1)}/")
         except urllib.error.HTTPError as ex:
+            print(f"[want list] IMDb answered {ex.code} for {ex.url}")
             if items:
                 break
-            abort(502, f"IMDb said {ex.code}. If the list is private or IMDb blocks the request, "
-                       "export it as CSV from IMDb (list page → ⋮ → Export) and paste that instead.")
+            abort(502, f"IMDb refused the request ({ex.code}). {IMDB_PASTE_TIP}")
         found = []
         nd = _re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html_, _re.S)
         if nd:
@@ -1129,8 +1145,10 @@ def _imdb_items(url):
         if not new:
             break
     if not items:
-        abort(502, "Couldn't read that IMDb list (IMDb may have blocked the request). "
-                   "Export it as CSV from IMDb (list page → ⋮ → Export) and paste that instead.")
+        st = _LAST_HTTP.get("status")
+        why = "IMDb sent a robot check instead of the list" if st == 202 else f"IMDb's page had no list in it (status {st})"
+        print(f"[want list] IMDb: {why}; {_LAST_HTTP}")
+        abort(502, f"{why}. {IMDB_PASTE_TIP}")
     return items
 
 
@@ -1147,6 +1165,16 @@ def _text_items(text):
                     y = row[ycol].strip()
                     items.append({"title": row[tcol].strip(), "year": int(y) if y.isdigit() else None})
             return items
+    # a whole IMDb list page copied from the browser: "12. Title" followed by a line starting with the year
+    imdb = []
+    clean = [l.strip() for l in lines if l.strip()]
+    for i, l in enumerate(clean[:-1]):
+        m = _re.match(r"^(\d{1,4})\.\s+(.+)$", l)
+        y = _re.match(r"^((?:19|20)\d{2})(?:[–-]|\b)", clean[i + 1])
+        if m and y:
+            imdb.append({"title": m.group(2).strip(), "year": int(y.group(1))})
+    if len(imdb) >= 3:
+        return imdb
     items = []
     for l in lines:
         l = _re.sub(r"^\s*\d+[.)]\s+", "", l).strip()
@@ -1966,7 +1994,7 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
     <select id="wkind"><option value="movie">Movies</option><option value="tv">TV shows</option></select>
     <button class="sbtn" onclick="wantCheck()">Check</button></div>
    <div class="muted" style="margin:6px 2px"><span class="link" onclick="$('wtextwrap').style.display=$('wtextwrap').style.display=='none'?'block':'none'">or paste a list / CSV export</span></div>
-   <div id="wtextwrap" style="display:none"><textarea id="wtext" rows="5" placeholder="One per line, like: The Godfather (1972)&#10;Or paste a Letterboxd / IMDb CSV export"></textarea>
+   <div id="wtextwrap" style="display:none"><textarea id="wtext" rows="5" placeholder="One per line, like: The Godfather (1972)&#10;Or a whole IMDb list page (Ctrl+A, Ctrl+C on the page), or a Letterboxd / IMDb CSV export"></textarea>
     <label class="link" style="display:inline-block;margin-top:4px">📄 open a .csv file<input type="file" accept=".csv,.txt" style="display:none" onchange="wantFile(this.files[0])"></label></div>
    <div id="wsum"></div><div id="wres"></div>
   </div>
@@ -2074,14 +2102,14 @@ function qual(n){const b=[],t=" "+n.replace(/[._]/g," ")+" ";
 let wantItems=[],wantShow="missing";
 function wantFile(f){if(!f)return;const r=new FileReader();r.onload=()=>{$("wtext").value=r.result;$("wurl").value="";wantCheck()};r.readAsText(f)}
 async function wantCheck(){
- const url=$("wurl").value.trim(),text=$("wtext").value;localStorage.wurl=url;
+ const text=$("wtext").value,useText=$("wtextwrap").style.display!="none"&&text.trim(),url=useText?"":$("wurl").value.trim();if(url)localStorage.wurl=url;
  $("wsum").innerHTML='<div class="muted" style="margin:10px 2px">🎯 Reading the list and checking your Plex folders... (big lists take a minute)</div>';$("wres").innerHTML="";
- try{const d=await api("/api/wantlist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,text:url?"":text,kind:$("wkind").value})});
+ try{const d=await api("/api/wantlist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,text:useText?text:"",kind:$("wkind").value})});
   wantItems=d.items.map((x,i)=>({...x,n:i+1}));const pct=d.total?Math.round(100*d.have/d.total):0;
   $("wsum").innerHTML=`<div class="wsum"><div class="wring" style="background:conic-gradient(var(--ok) ${pct}%,#253047 0)"><span>${pct}%</span></div>
    <div><b>You have ${d.have} of ${d.total}</b><div class="muted">${d.total-d.have} still to get · checked ${d.scanned} items in your Plex folders</div></div>
    <span style="flex:1"></span><div class="pills wtabs" id="wtabs"></div></div>`;renderWant();
- }catch(e){$("wsum").innerHTML=`<div class="warn" style="margin:10px 2px">${esc(e.message)}</div>`}
+ }catch(e){$("wsum").innerHTML=`<div class="warn" style="margin:10px 2px">${esc(e.message)}</div>`;if(/Ctrl\+A/.test(e.message)){$("wtextwrap").style.display="block";$("wtext").focus()}}
 }
 function renderWant(){
  $("wtabs").innerHTML=[["missing","Missing"],["have","Have"],["all","All"]].map(([k,n])=>`<button class="${k==wantShow?"on":""}" onclick="wantShow='${k}';renderWant()">${n}</button>`).join("");
