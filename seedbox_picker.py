@@ -627,7 +627,7 @@ def rutorrent_list():
             out.append({
                 "hash": h, "name": f[4], "size": size, "done": size - left,
                 "pct": round(100.0 * (size - left) / size, 1) if size else 0,
-                "complete": size > 0 and (left == 0 or chunks_done == chunks_all),
+                "complete": size > 0 and (left == 0 or (chunks_all > 0 and chunks_done == chunks_all)),
                 "left": left,
                 "active": f[3] == "1",
                 "down_rate": int(f[12]) if str(f[12]).isdigit() else 0,
@@ -1851,6 +1851,7 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 .pipe::before{content:"";position:absolute;inset:0;background:linear-gradient(180deg,var(--seed),var(--plex));opacity:.25}
 .pipe i{position:absolute;left:1px;width:8px;height:8px;border-radius:50%;background:#fff;box-shadow:0 0 10px #fff;opacity:0}
 .flowing .pipe i{animation:drip 1.4s linear infinite}
+#mid.cp .pipe:last-of-type i{animation-delay:.45s}
 .pipe i:nth-child(2){animation-delay:.35s!important}.pipe i:nth-child(3){animation-delay:.7s!important}.pipe i:nth-child(4){animation-delay:1.05s!important}
 @keyframes drip{0%{top:-10px;opacity:0;background:var(--seed2)}15%{opacity:1}85%{opacity:1}100%{top:100%;opacity:0;background:var(--plex2)}}
 @media (max-width:1000px){.pipe{max-height:none}.flowing .pipe i{animation:dripx 1.4s linear infinite}@keyframes dripx{0%{left:-10px;top:1px;opacity:0}15%{opacity:1}100%{left:100%;top:1px;opacity:0}}}
@@ -1862,6 +1863,26 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 #go:not(:disabled):hover{transform:scale(1.07);box-shadow:0 0 0 6px #0b0e14,0 0 45px rgba(229,160,13,.6)}
 #go:disabled{filter:grayscale(.8) brightness(.6);cursor:default}
 #go.pulse{animation:pulse 1.6s ease-in-out infinite}
+/* hub: what's moving right now */
+#go{position:relative}
+#go::before{content:"";position:absolute;inset:-9px;border-radius:50%;opacity:0;transition:opacity .4s;z-index:-1;
+ background:conic-gradient(from 0deg,transparent 0 55%,var(--hub1,#4cc9f0) 75%,var(--hub2,#7c5cff) 90%,transparent);filter:blur(2px)}
+#mid.dl #go::before,#mid.cp #go::before{opacity:1;animation:spin 1.4s linear infinite}
+#mid.cp{--hub1:#ffcd57;--hub2:#e5a00d}
+#mid.cp #go::before{animation-duration:.9s}
+@keyframes spin{to{transform:rotate(360deg)}}
+#mid.dl #go:disabled,#mid.cp #go:disabled{filter:none}#mid.dl #go:disabled .inner,#mid.cp #go:disabled .inner{opacity:.75}
+#mid.dl .pipe:first-child i,#mid.cp .pipe i{animation:drip 1.6s linear infinite}
+#mid.dl .pipe:first-child i{background:var(--seed2);box-shadow:0 0 10px var(--seed2)}
+#mid.cp .pipe i{animation-duration:.9s}
+.pipe i:nth-child(5){animation-delay:1.3s!important}.pipe i:nth-child(6){animation-delay:.2s!important;left:2px}
+#mid.dl .pipe:first-child::before{opacity:.5;background:linear-gradient(180deg,transparent,var(--seed2))}
+#mid.cp .pipe::before{opacity:.55;background:linear-gradient(180deg,var(--seed),var(--plex2))}
+#hubmsg{font-size:12px;text-align:center;color:var(--mut);min-height:30px;max-width:150px;line-height:1.35;overflow-wrap:anywhere}
+#hubmsg b{display:block;font-size:13px}
+#mid.dl #hubmsg b{color:var(--seed2)}#mid.cp #hubmsg b{color:var(--plex2)}
+#hubmsg .bar{height:5px;margin-top:5px}
+#mid.cp #hubmsg .bar>div{background:linear-gradient(90deg,var(--plex),var(--plex2))}
 @keyframes pulse{50%{box-shadow:0 0 0 6px #0b0e14,0 0 55px rgba(124,92,255,.8)}}
 /* plex side */
 .libs{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin-bottom:12px}
@@ -2080,9 +2101,10 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
  </section>
  </div>
  <div class="mid" id="mid">
-  <div class="pipe"><i></i><i></i><i></i><i></i></div>
-  <button id="go" disabled onclick="openConfirm()"><span class="inner"><span class="arrow">➜</span><span id="gocount">Pick files</span><small>to Plex PC</small></span></button>
-  <div class="pipe"><i></i><i></i><i></i><i></i></div>
+  <div class="pipe"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <button id="go" disabled onclick="openConfirm()"><span class="inner"><span class="arrow">➜</span><span id="gocount">Pick files</span><small id="gosub">to Plex PC</small></span></button>
+  <div id="hubmsg"></div>
+  <div class="pipe"><i></i><i></i><i></i><i></i><i></i><i></i></div>
  </div>
  <section class="pane plex" data-col="plex">
   <div class="ph" onclick="toggleCol('plex')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">🖥️</span><div><h2>Plex PC</h2><div class="tag">Where your files will land</div></div></div>
@@ -2421,7 +2443,18 @@ async function torrents(){
    <span class="nm" title="${esc(t.name)}">${esc(t.name)} <span class="muted">${fmt(t.size)}${t.down_rate?" · "+fmt(t.down_rate)+"/s":""}${t.active?"":" · paused"}</span></span></div>`).join("")+
   (paused.length?`<div class="link" onclick="showPaused=!showPaused;torrents()">${showPaused?"Hide":"Show"} ${paused.length} paused</div>`:"")}
  if(!d.available&&d.error)html+=`<div class="muted">Download progress unavailable: ${esc(d.error)}</div>`;
- $("dlpanel").innerHTML=html;renderRows();
+ $("dlpanel").innerHTML=html;renderRows();hub();
+}
+function hub(){
+ const run=lastJobs.filter(j=>j.status=="running"||j.status=="queued");
+ const dl=[...tors.values()].filter(t=>!t.complete&&t.active);
+ const m=$("mid");m.classList.toggle("cp",run.length>0);m.classList.toggle("dl",!run.length&&dl.length>0);m.classList.toggle("flowing",run.length>0);
+ let h="";
+ if(run.length){const tot=run.reduce((a,j)=>a+(j.bytes_total||0),0),done=run.reduce((a,j)=>a+(j.bytes_done||0),0),pct=tot?Math.round(100*done/tot):0;
+  const cur=run.find(j=>j.current);h=`<b>🚚 Copying to Plex ${pct}%</b>${cur?esc(cur.current).slice(0,40):""}<div class="bar"><div style="width:${pct}%"></div></div>`}
+ else if(dl.length){const rate=dl.reduce((a,t)=>a+(t.down_rate||0),0),sz=dl.reduce((a,t)=>a+t.size,0),dn=dl.reduce((a,t)=>a+t.size*t.pct/100,0),pct=sz?Math.round(100*dn/sz):0;
+  h=`<b>⬇ Seedbox downloading ${pct}%</b>${dl.length} item${dl.length>1?"s":""}${rate?" · "+fmt(rate)+"/s":""}<div class="bar"><div style="width:${pct}%"></div></div>`}
+ $("hubmsg").innerHTML=h;
 }
 async function openConfirm(){
  if(!folder){alert("No available drive for this library.");return}
@@ -2445,7 +2478,7 @@ async function doCopy(){
 async function jobs(){
  let d;try{d=await api("/api/jobs")}catch(e){return}
  lastJobs=d.jobs;renderNow();
- $("mid").classList.toggle("flowing",d.jobs.some(j=>j.status=="running"||j.status=="queued"));
+ hub();
  if(!d.jobs.length)return;
  $("jobs").innerHTML=d.jobs.map(j=>{const pct=j.status=="done"?100:(j.bytes_total?Math.min(100,j.bytes_done/j.bytes_total*100):0);
   const icon={queued:"⏳",running:"🚚",done:"✅",error:"⚠️"}[j.status]||"";
