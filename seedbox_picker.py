@@ -1165,14 +1165,28 @@ def _text_items(text):
                     y = row[ycol].strip()
                     items.append({"title": row[tcol].strip(), "year": int(y) if y.isdigit() else None})
             return items
-    # a whole IMDb list page copied from the browser: "12. Title" followed by a line starting with the year
-    imdb = []
-    clean = [l.strip() for l in lines if l.strip()]
-    for i, l in enumerate(clean[:-1]):
-        m = _re.match(r"^(\d{1,4})\.\s+(.+)$", l)
-        y = _re.match(r"^((?:19|20)\d{2})(?:[–-]|\b)", clean[i + 1])
-        if m and y:
-            imdb.append({"title": m.group(2).strip(), "year": int(y.group(1))})
+    # a whole IMDb list page copied from the browser: numbered titles "12. Title", with the year
+    # on the same line or one of the next few lines (layout differs between IMDb's list views)
+    clean = [l.strip().replace("\t", " ") for l in lines if l.strip()]
+    imdb, expect = [], 1
+    for i, l in enumerate(clean):
+        m = _re.match(r"^(\d{1,4})\.\s*(.+)$", l)
+        if not m or int(m.group(1)) != expect:
+            continue
+        title, year = m.group(2).strip(), None
+        inline = _re.match(r"^(.*?)\s*((?:19|20)\d{2})(?:[–-](?:(?:19|20)\d{2})?)?\s+\d+h", title)
+        if inline:
+            title, year = inline.group(1).strip(), int(inline.group(2))
+        else:
+            for nxt in clean[i + 1:i + 4]:
+                y = _re.match(r"^((?:19|20)\d{2})(?:[–-]|\b)", nxt)
+                if y:
+                    year = int(y.group(1))
+                    break
+                if _re.match(r"^\d{1,4}\.\s", nxt):
+                    break
+        imdb.append({"title": title, "year": year})
+        expect += 1
     if len(imdb) >= 3:
         return imdb
     items = []
