@@ -346,7 +346,7 @@ def plex_refresh(job, library):
 def run_job(job):
     with COPY_LOCK:
         job["status"] = "running"
-        dest = job["dest"]
+        dest = real_path(job["dest"])
         remote = None
         try:
             remote = connect()
@@ -437,9 +437,27 @@ def api_list():
         remote.close()
 
 
+def real_path(p):
+    """A mapped network drive (e.g. Z:) can look missing to a program started in the
+    background until Explorer reconnects it. Fall back to the share's own address
+    (\\\\server\\share), which Windows stores under HKCU\\Network\\<letter>."""
+    if not p or os.path.isdir(p) or os.name != "nt" or len(p) < 2 or p[1] != ":":
+        return p
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Network\\" + p[0].upper()) as k:
+            unc = winreg.QueryValueEx(k, "RemotePath")[0]
+        alt = unc.rstrip("\\") + p[2:]
+        if os.path.isdir(alt) or os.path.isdir(unc):
+            return alt
+    except OSError:
+        pass
+    return p
+
+
 def folder_info(p):
     try:
-        u = shutil.disk_usage(p)
+        u = shutil.disk_usage(real_path(p))
         return {"path": p, "ok": True, "free": u.free, "total": u.total}
     except OSError:
         return {"path": p, "ok": False, "free": 0, "total": 0}
@@ -452,7 +470,7 @@ def resolve_dest(library, folder, subfolder):
         abort(400, "Unknown library")
     if folder not in CFG["libraries"][library]["paths"]:
         abort(400, "That folder is not part of this library in config.json")
-    if not os.path.isdir(folder):
+    if not os.path.isdir(real_path(folder)):
         abort(400, f"Folder not available right now: {folder}")
     parts = [p for p in (subfolder or "").replace("\\", "/").split("/") if p.strip()]
     return os.path.join(folder, *[safe_local_name(p) for p in parts])
@@ -461,7 +479,7 @@ def resolve_dest(library, folder, subfolder):
 @app.get("/api/subfolders")
 def api_subfolders():
     library, folder = request.args.get("library"), request.args.get("folder")
-    base = resolve_dest(library, folder, "")
+    base = real_path(resolve_dest(library, folder, ""))
     names = sorted((e.name for e in os.scandir(base) if e.is_dir()), key=str.lower)
     return jsonify(folders=names)
 
@@ -568,10 +586,13 @@ def rutorrent_list():
         try:
             size, done = int(f[5]), int(f[8])
             left = int(f[19]) if len(f) > 19 and str(f[19]).isdigit() else max(size - done, 0)
+            chunks_done = int(f[6]) if str(f[6]).isdigit() else -1
+            chunks_all = int(f[7]) if str(f[7]).isdigit() else -2
             out.append({
                 "hash": h, "name": f[4], "size": size, "done": size - left,
                 "pct": round(100.0 * (size - left) / size, 1) if size else 0,
-                "complete": left == 0 and size > 0,
+                "complete": size > 0 and (left == 0 or chunks_done == chunks_all),
+                "left": left,
                 "active": f[3] == "1",
                 "down_rate": int(f[12]) if str(f[12]).isdigit() else 0,
             })
@@ -920,6 +941,45 @@ def find_on_seedbox(remote, name, max_depth=4):
     return None
 
 
+def auto_step(it, by_name):
+    """Move one auto-copy item forward, and always say in its note what it is waiting on."""
+    if it["status"] == "copying":
+        job = JOBS.get(it["job"])
+        if job is None or job["status"] in ("done", "error"):
+            it["status"] = "copied" if job and job["status"] == "done" else "error"
+            it["note"] = job["log"][-1] if job and job["log"] else "Copy was interrupted (app restarted?)"
+        return
+    t = by_name.get(it["name"])
+    if t is None:
+        it["note"] = "Not in ruTorrent's list right now; will keep checking."
+        return
+    if not t["complete"]:
+        it["note"] = f"Waiting for the seedbox to finish ({human(t.get('left', 0))} left)."
+        return
+    dest_dir = it.get("folder") or it["dest"]
+    if not os.path.isdir(real_path(dest_dir)):
+        it["note"] = (f"Downloaded, but this PC can't reach {dest_dir} right now. Open that drive in File "
+                      f"Explorer (or cancel this and copy it by hand); it will start by itself.")
+        return
+    remote = connect()
+    try:
+        path = find_on_seedbox(remote, it["name"])
+    finally:
+        remote.close()
+    if not path:
+        it["misses"] = it.get("misses", 0) + 1
+        it["note"] = f"Finished, but not found on the seedbox yet (check {it['misses']}); will keep looking."
+        if it["misses"] >= 20:
+            it["status"] = "error"
+            it["note"] = f"Finished, but couldn't find {it['name']} under {CFG['seedbox']['downloads_dir']}. Copy it by hand."
+        return
+    it["seedbox_path"] = path
+    job = new_job([path], it["library"], it["dest"])
+    threading.Thread(target=run_job, args=(job,), daemon=True).start()
+    it["status"], it["job"], it["note"] = "copying", job["id"], ""
+    print(f"Auto-copy started: {it['name']} -> {it['dest']}")
+
+
 def auto_copy_loop():
     """Every 30s: if a grabbed torrent has finished, copy just that item to its destination."""
     while True:
@@ -933,41 +993,16 @@ def auto_copy_loop():
             torrents, err = rutorrent_list()
             if torrents is None:
                 continue
-            done = {t["name"] for t in torrents if t["complete"]}
+            by_name = {t["name"]: t for t in torrents}
             changed = False
             for it in waiting:
-                if it["status"] == "copying":
-                    job = JOBS.get(it["job"])
-                    if job is None or job["status"] in ("done", "error"):
-                        it["status"] = "copied" if job and job["status"] == "done" else "error"
-                        it["note"] = job["log"][-1] if job and job["log"] else "Copy was interrupted (app restarted?)"
-                        changed = True
-                    continue
-                if it["name"] not in done:
-                    continue
-                remote = connect()
+                before = (it["status"], it.get("note"))
                 try:
-                    path = find_on_seedbox(remote, it["name"])
-                finally:
-                    remote.close()
-                if not path:
-                    it["note"] = "Finished, but not found on the seedbox yet; will keep looking."
-                    it["misses"] = it.get("misses", 0) + 1
-                    if it["misses"] >= 20:
-                        it["status"] = "error"
-                        it["note"] = f"Finished, but couldn't find {it['name']} under {CFG['seedbox']['downloads_dir']}. Copy it by hand."
-                    changed = True
-                    continue
-                it["seedbox_path"] = path
-                if not os.path.isdir(it.get("folder") or it["dest"]):
-                    it["note"] = "Destination drive not available; will retry."
-                    changed = True
-                    continue
-                job = new_job([path], it["library"], it["dest"])
-                threading.Thread(target=run_job, args=(job,), daemon=True).start()
-                it["status"], it["job"] = "copying", job["id"]
-                changed = True
-                print(f"Auto-copy started: {it['name']} -> {it['dest']}")
+                    auto_step(it, by_name)
+                except Exception as ex:
+                    it["note"] = f"Will retry: {ex}"
+                    print(f"[auto-copy] {it['name']}: {ex}")
+                changed |= before != (it["status"], it.get("note"))
             if changed:
                 with AUTO_LOCK:
                     current = {i["id"]: i for i in load_auto()}
