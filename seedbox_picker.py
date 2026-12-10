@@ -479,9 +479,45 @@ def resolve_dest(library, folder, subfolder):
 @app.get("/api/subfolders")
 def api_subfolders():
     library, folder = request.args.get("library"), request.args.get("folder")
-    base = real_path(resolve_dest(library, folder, ""))
+    base = real_path(resolve_dest(library, folder, request.args.get("in", "")))
+    if not os.path.isdir(base):
+        return jsonify(folders=[], exists=False)
     names = sorted((e.name for e in os.scandir(base) if e.is_dir()), key=str.lower)
-    return jsonify(folders=names)
+    return jsonify(folders=names, exists=True)
+
+
+def _norm_title(n):
+    import re
+    n = re.sub(r"[\(\[]?\b(19|20)\d{2}\b[\)\]]?", " ", n.lower())
+    return re.sub(r"[^a-z0-9]+", "", n.replace("&", "and"))
+
+
+@app.get("/api/find_show")
+def api_find_show():
+    """Which of this library's drives already has a folder for this show, and its season folders."""
+    library, name = request.args.get("library"), request.args.get("name") or ""
+    if library not in CFG["libraries"]:
+        abort(400, "Unknown library")
+    want = _norm_title(name)
+    if not want:
+        return jsonify(matches=[])
+    out = []
+    for folder in CFG["libraries"][library]["paths"]:
+        base = real_path(folder)
+        try:
+            entries = [e for e in os.scandir(base) if e.is_dir()]
+        except OSError:
+            continue
+        for e in entries:
+            have = _norm_title(e.name)
+            if have == want or (len(want) >= 6 and have.startswith(want)):
+                try:
+                    seasons = sorted((x.name for x in os.scandir(e.path) if x.is_dir()), key=str.lower)
+                except OSError:
+                    seasons = []
+                out.append({"folder": folder, "show": e.name, "seasons": seasons, "exact": have == want})
+    out.sort(key=lambda m: not m["exact"])
+    return jsonify(matches=out)
 
 
 @app.get("/api/check")
@@ -904,7 +940,7 @@ def _prowlarr_results(raw):
 def _age_days(iso):
     try:
         t = calendar.timegm(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S"))
-        return (time.time() - t) / 86400
+        return max(0.0, (time.time() - t) / 86400)  # some trackers' clocks run a few hours ahead
     except Exception:
         return None
 
@@ -923,7 +959,7 @@ def api_browse():
     if hit and time.time() - hit[0] < 600 and not request.args.get("refresh"):
         items, note = hit[1], hit[2]
     else:
-        pages = 1 if days <= 1 else 2 if days <= 3 else 4 if days <= 7 else 6
+        pages = 6 if days <= 1 else 10 if days <= 3 else 15 if days <= 7 else 20
         seen, items, note = set(), [], ""
         for page in range(pages):
             params = [("query", ""), ("type", "search"), ("limit", "100"), ("offset", str(page * 100))]
@@ -1504,7 +1540,9 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 .drive .f{font-size:12px;color:var(--mut);margin-top:3px}
 .drive .bar{margin-top:5px;height:6px}
 .drive input{accent-color:var(--plex)}
-#sub{width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:#0f131c;color:var(--txt);font-size:14px}
+.subgrid{display:grid;grid-template-columns:1fr 150px;gap:8px}.subgrid.nos{grid-template-columns:1fr}.subgrid.nos #season{display:none}
+.subhint{font-size:12px;color:var(--mut);margin-top:6px;min-height:15px}.subhint .new{color:var(--warn)}.subhint .hit{color:var(--ok)}
+#show,#season{width:100%;padding:9px 11px;border-radius:10px;border:1px solid var(--line);background:#0f131c;color:var(--txt);font-size:14px}
 .dest{margin-top:12px;padding:10px 12px;border-radius:12px;background:rgba(229,160,13,.08);border:1px dashed #6b5418;font-family:Consolas,monospace;font-size:13px;word-break:break-all}
 .dest b{font-family:"Segoe UI",sans-serif;color:var(--plex2)}
 .job{background:#1a2030;border-radius:12px;padding:10px 12px;margin:8px 0;font-size:13px}
@@ -1518,7 +1556,7 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 .search select{background:#1a2030;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:0 10px}
 .sbtn{background:linear-gradient(90deg,var(--seed),var(--seed2));color:#0b0e14;font-weight:700;border:0;border-radius:12px;padding:0 16px;cursor:pointer}
 #sres{max-height:46vh;overflow:auto;margin-bottom:12px}
-.res{display:grid;grid-template-columns:1fr auto auto 64px;gap:10px;align-items:center;padding:8px 10px;border-bottom:1px solid #1b2232;font-size:13px}
+.res{display:grid;grid-template-columns:1fr 70px 62px 74px 64px;gap:10px;align-items:center;padding:8px 10px;border-bottom:1px solid #1b2232;font-size:13px}
 .res:hover{background:#161c2a}
 .res .t{overflow:hidden}.res .t div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .res .meta{font-size:11px;color:var(--mut)}
@@ -1557,7 +1595,11 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 .pills button.on{background:#2a2350;color:var(--txt);box-shadow:inset 0 0 0 1px var(--seed)}
 .res .grab{color:var(--seed2);text-align:right;min-width:44px;font-size:12px}
 .rank{font-weight:800;color:#4b5468;width:22px;text-align:right;font-size:13px}
-.res.ranked{grid-template-columns:22px 1fr auto auto auto 64px}
+.res.ranked{grid-template-columns:22px 1fr 70px 62px 74px 64px}
+.reshead{display:grid;grid-template-columns:1fr 70px 62px 74px 64px;gap:10px;padding:4px 10px;font-size:11px;color:var(--mut);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--panel);z-index:1}
+.reshead.ranked{grid-template-columns:22px 1fr 70px 62px 74px 64px}
+.reshead span{cursor:pointer;text-align:right;user-select:none;white-space:nowrap}.reshead span:hover{color:var(--txt)}.reshead span.on{color:var(--seed2);font-weight:700}
+.reshead span.l{text-align:left;cursor:default}
 .res .age{font-size:11px;color:var(--mut)}
 /* phones */
 @media (max-width:640px){
@@ -1573,12 +1615,22 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
  .search{flex-wrap:wrap}.search .qbox{flex:1 1 100%}.search select{flex:1;height:40px}.search .sbtn{flex:1;height:40px}
  .res,.res.ranked{grid-template-columns:1fr auto 58px;gap:8px;padding:9px 6px}
  .res .sz,.res .grab,.res .rank{display:none}
+ .reshead,.reshead.ranked{grid-template-columns:1fr 70px 58px}.reshead span:not(.l):not(:last-child){display:none}.reshead.ranked span.l:first-child{display:none}
+ .reshead span[onclick*=seeders]{display:block!important}
  .get{padding:9px 0}
  .row,.sorthead{grid-template-columns:28px 1fr 64px}.row .dt,.sorthead span:nth-child(4){display:none}
  #upd{left:8px;top:auto;bottom:12px;font-size:13px;padding:9px 14px}
  .mid{padding:8px 0!important}#go{width:110px;height:110px}#go .inner{width:94px;height:94px}
  .ver{display:none}
 }
+/* quality badges */
+.qb{display:inline-flex;gap:3px;margin-right:6px;vertical-align:1px}
+.qb i{font-style:normal;font-size:9.5px;font-weight:700;letter-spacing:.4px;padding:1px 5px;border-radius:5px;border:1px solid;line-height:13px}
+.qb .k4{color:var(--plex2);border-color:rgba(255,205,87,.55);background:rgba(229,160,13,.1)}
+.qb .hd{color:var(--seed2);border-color:rgba(76,201,240,.45)}
+.qb .hd7,.qb .sd{color:var(--mut);border-color:#3a4256}
+.qb .fx{color:#d9b8ff;border-color:rgba(124,92,255,.5)}
+.qb .rx{color:var(--ok);border-color:rgba(61,220,151,.4)}
 /* search clear */
 .qbox{position:relative;flex:1;display:flex}
 .qbox input{padding-right:38px!important}
@@ -1690,8 +1742,10 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
   <div class="body">
    <div class="lbl">1 · Library</div><div class="libs" id="libs"></div>
    <div class="lbl">2 · Drive</div><div id="drives"></div>
-   <div class="lbl">3 · Subfolder <span style="text-transform:none;letter-spacing:0">(optional, e.g. a show name)</span></div>
-   <input id="sub" list="subs" placeholder="Leave empty to drop it straight in" oninput="showDest()"><datalist id="subs"></datalist>
+   <div class="lbl" id="sublbl">3 · Subfolder</div>
+   <div class="subgrid" id="subgrid"><input id="show" list="subs" placeholder="Leave empty to drop it straight in" oninput="showChanged()" autocomplete="off"><datalist id="subs"></datalist>
+    <input id="season" list="seasons" placeholder="Season" oninput="showDest()" autocomplete="off"><datalist id="seasons"></datalist></div>
+   <div class="subhint" id="subhint"></div>
    <div class="dest" id="dest"></div>
    <div class="lbl">Transfers to this PC</div><div id="jobs" class="muted">Nothing yet. Your copies will show up here.</div>
   </div>
@@ -1766,16 +1820,26 @@ function setB(what,v){if(what=="cat"){bcat=v;localStorage.bcat=v;const i=libForC
 let browseSeq=0;
 async function loadBrowse(refresh){
  browsing=true;$("disc").style.display="block";renderDisc();const my=++browseSeq;
- $("sres").innerHTML='<div class="muted" style="padding:10px">🔥 Checking what\'s hot on your trackers...</div>';
+ $("sres").innerHTML='<div class="muted" style="padding:10px">🔥 Checking what\'s hot on your trackers... (longer time ranges take a little longer)</div>';
  try{const d=await api("/api/browse?"+new URLSearchParams({cat:bcat,days:bdays,sort:bsort,...(refresh?{refresh:1}:{})}));if(my!=browseSeq||!browsing)return;
   showResults(d.results,true,d.note)}
  catch(e){if(my==browseSeq)$("sres").innerHTML=`<div class="warn" style="padding:10px">${esc(e.message)}</div>`}
 }
-function ago(iso){const h=(Date.now()-new Date(iso))/36e5;if(!(h>=0))return"";return h<1?Math.max(1,Math.round(h*60))+"m ago":h<48?Math.round(h)+"h ago":Math.round(h/24)+"d ago"}
-function showResults(list,ranked,note){lastResults=list;
- $("sres").innerHTML=(note?`<div class="muted" style="padding:6px 10px">${esc(note)}</div>`:"")+(list.length?list.map((r,i)=>`<div class="res ${ranked?"ranked":""}">${ranked?`<span class="rank">${i+1}</span>`:""}<div class="t"><div title="${esc(r.title)}">${esc(r.title)}</div>
-   <div class="meta"><span class="ix">${esc(r.indexer)}</span>${esc(r.cats.join(" · "))}${r.date?" · "+(ranked?ago(r.date):new Date(r.date).toLocaleDateString()):""}</div></div>
-   <span class="sz">${fmt(r.size)}</span><span class="seed" title="seeders / leechers">▲${r.seeders}</span>${ranked?`<span class="grab" title="times snatched">⤓${r.grabs||0}</span>`:""}
+function ago(iso){let h=(Date.now()-new Date(iso))/36e5;if(isNaN(h))return"";h=Math.max(h,0);return h<1?Math.max(1,Math.round(h*60))+"m ago":h<48?Math.round(h)+"h ago":Math.round(h/24)+"d ago"}
+function qual(n){const b=[],t=" "+n.replace(/[._]/g," ")+" ";
+ if(/\b(2160p|4k|uhd)\b/i.test(t))b.push(["k4","4K"]);else if(/\b1080[pi]\b/i.test(t))b.push(["hd","1080p"]);else if(/\b720p\b/i.test(t))b.push(["hd7","720p"]);else if(/\b(480p|576p|dvdrip|sdtv)\b/i.test(t))b.push(["sd","SD"]);
+ if(/\b(dv|dovi|dolby vision)\b/i.test(t))b.push(["fx","DV"]);else if(/\bhdr(10)?(\+|plus)?\b/i.test(t))b.push(["fx","HDR"]);
+ if(/\bremux\b/i.test(t))b.push(["rx","REMUX"]);
+ return b.length?`<span class="qb">${b.map(([c,x])=>`<i class="${c}">${x}</i>`).join("")}</span>`:""}
+let resSort="seeders",resRanked=false,resNote="";
+const RSORT={seeders:(a,b)=>b.seeders-a.seeders||(b.grabs||0)-(a.grabs||0),grabs:(a,b)=>(b.grabs||0)-(a.grabs||0)||b.seeders-a.seeders,
+ size:(a,b)=>b.size-a.size,new:(a,b)=>(b.date||"").localeCompare(a.date||"")};
+function sortRes(k){resSort=k;if(browsing&&k!="size"){bsort=k;localStorage.bsort=k;renderDisc()}showResults(lastResults,resRanked,resNote,true)}
+function showResults(list,ranked,note,keep){if(!keep&&browsing)resSort=bsort;resRanked=ranked;resNote=note||"";list=[...list].sort(RSORT[resSort]||RSORT.seeders);lastResults=list;
+ const hd=[["size","Size"],["seeders","▲ Seeds"],["grabs","⤓ Snatched"]].map(([k,n])=>`<span class="${resSort==k?"on":""}" onclick="sortRes('${k}')">${n}</span>`).join("");
+ $("sres").innerHTML=(note?`<div class="muted" style="padding:6px 10px">${esc(note)}</div>`:"")+(list.length?`<div class="reshead ${ranked?"ranked":""}">${ranked?"<span class='l'>#</span>":""}<span class="l" style="cursor:pointer" onclick="sortRes('new')">${resSort=="new"?"<b style='color:var(--seed2)'>Newest first</b>":"Name · age"}</span>${hd}<span></span></div>`:"")+(list.length?list.map((r,i)=>`<div class="res ${ranked?"ranked":""}">${ranked?`<span class="rank">${i+1}</span>`:""}<div class="t"><div title="${esc(r.title)}">${qual(r.title)}${esc(r.title)}</div>
+   <div class="meta"><span class="ix">${esc(r.indexer)}</span>${esc(r.cats.filter(Boolean).join(" · "))}${r.date?" · "+ago(r.date):""}</div></div>
+   <span class="sz">${fmt(r.size)}</span><span class="seed" title="seeders / leechers">▲${r.seeders}</span><span class="grab" title="times snatched">⤓${r.grabs||0}</span>
    <button class="get" id="get${i}" onclick="grab(${i})">Get</button></div>`).join(""):'<div class="muted" style="padding:10px">Nothing here for that time range.</div>');
  qClearShow()}
 function qClearShow(){$("qclear").style.display=($("q").value||!browsing)?"block":"none"}
@@ -1792,8 +1856,9 @@ async function doSearch(){
 }
 async function grab(i){
  const r=lastResults[i];if(!folder){alert("Pick a drive on the Plex PC side first.");return}
- const subfolder=$("sub").value.trim();
- const where=folder+(subfolder?"\\"+subfolder:"");
+ await autoPlace(r.title);
+ const subfolder=subPath();
+ const where=folder+(subfolder?"\\"+subfolder.replace(/\//g,"\\"):"");
  if(!confirm(`Get "${r.title}" (${fmt(r.size)})?\n\n1. Sends it to the seedbox to download\n2. When finished, copies it automatically to the Plex PC:\n   ${lib.name} → ${where}\n\nChange the library/drive on the right first if that's not where it should go.`))return;
  const b=$("get"+i);b.disabled=true;b.textContent="...";
  try{const d=await api("/api/grab",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:r.url,title:r.title,library:lib.name,folder,subfolder})});
@@ -1870,7 +1935,7 @@ async function doUpdate(){
 function pickLib(i){
  lib=libs[i];document.querySelectorAll(".lib").forEach(el=>el.classList.toggle("on",+el.dataset.i==i));
  const best=lib.folders.filter(f=>f.ok).sort((a,b)=>b.free-a.free)[0];folder=best?best.path:"";
- renderDrives();$("sub").value="";loadSubs();
+ renderDrives();clearSub();loadSubs();
 }
 function renderDrives(){
  $("drives").innerHTML=lib.folders.map((f,i)=>{const used=f.total?100*(1-f.free/f.total):0;
@@ -1879,14 +1944,47 @@ function renderDrives(){
    <div><div class="p">💾 ${esc(f.path)}</div>${f.ok?`<div class="bar"><div style="width:${used}%"></div></div><div class="f">${fmt(f.free)} free of ${fmt(f.total)}</div>`:`<div class="f">Drive not available right now</div>`}</div></label>`}).join("");
  showDest();
 }
-function pickDrive(i){folder=lib.folders[i].path;renderDrives();$("sub").value="";loadSubs()}
+function pickDrive(i){folder=lib.folders[i].path;renderDrives();clearSub();loadSubs()}
+let shows=new Set(),seasons=new Set(),seasonSeq=0;
+const isTvLib=()=>{const n=(lib&&lib.name||"").toLowerCase();return n.includes("tv")||n.includes("show")||n.includes("anime")||n.includes("series")};
+function clearSub(){$("show").value="";$("season").value="";seasons=new Set();$("seasons").innerHTML=""}
+function subPath(){return [$("show").value.trim(),isTvLib()?$("season").value.trim():""].filter(Boolean).join("/")}
 async function loadSubs(){
- if(!folder){$("subs").innerHTML="";return}
+ const tv=isTvLib();$("subgrid").classList.toggle("nos",!tv);
+ $("sublbl").innerHTML=tv?'3 · Show &amp; season <span style="text-transform:none;letter-spacing:0">(picked for you from the name when possible)</span>':'3 · Subfolder <span style="text-transform:none;letter-spacing:0">(optional)</span>';
+ $("show").placeholder=tv?"Show name (leave empty to drop it straight in)":"Leave empty to drop it straight in";
+ shows=new Set();$("subs").innerHTML="";if(!folder){showDest();return}
  const q=new URLSearchParams({library:lib.name,folder});
- try{const d=await api("/api/subfolders?"+q);$("subs").innerHTML=d.folders.map(n=>`<option value="${esc(n)}">`).join("")}catch(e){}
+ try{const d=await api("/api/subfolders?"+q);shows=new Set(d.folders);$("subs").innerHTML=d.folders.map(n=>`<option value="${esc(n)}">`).join("")}catch(e){}
+ showDest();
 }
+async function loadSeasons(){
+ const show=$("show").value.trim(),my=++seasonSeq;seasons=new Set();$("seasons").innerHTML="";
+ if(!show||!isTvLib()||!shows.has(show)){showDest();return}
+ try{const d=await api("/api/subfolders?"+new URLSearchParams({library:lib.name,folder,in:show}));if(my!=seasonSeq)return;
+  seasons=new Set(d.folders);$("seasons").innerHTML=d.folders.map(n=>`<option value="${esc(n)}">`).join("")}catch(e){}
+ showDest();
+}
+let showT;function showChanged(){showDest();clearTimeout(showT);showT=setTimeout(loadSeasons,250)}
+function seasonName(n,existing){const m=[...existing].find(x=>{const k=x.match(/(?:season|series|s)\s*0*(\d+)\s*$/i);return k&&+k[1]==n});if(m)return m;
+ const two=[...existing].some(x=>/season\s+0\d/i.test(x));const one=[...existing].some(x=>/season\s+[1-9]$/i.test(x));
+ return "Season "+(one&&!two?n:String(n).padStart(2,"0"))}
+function parseRelease(t){const m=t.match(/^(.*?)[\s._-]+(?:S(\d{1,2})(?:E\d{1,3}|[\s._-]|$)|Season[\s._-]*(\d{1,2}))/i);
+ if(!m)return null;let name=m[1].replace(/[._]+/g," ").replace(/\s+(19|20)\d{2}$/,"").replace(/\s+\((19|20)\d{2}\)$/,"").trim();return name?{show:name,season:+(m[2]||m[3])}:null}
+async function autoPlace(title){
+ if(!isTvLib())return false;const r=parseRelease(title);if(!r)return false;
+ let match=null;try{const d=await api("/api/find_show?"+new URLSearchParams({library:lib.name,name:r.show}));match=d.matches.find(m=>lib.folders.some(f=>f.path==m.folder&&f.ok))}catch(e){}
+ if(match){folder=match.folder;renderDrives();await loadSubs();$("show").value=match.show;await loadSeasons();$("season").value=seasonName(r.season,new Set(match.seasons))}
+ else{$("show").value=r.show;await loadSeasons();$("season").value=seasonName(r.season,new Set())}
+ showDest();return true}
 function showDest(){
- const sub=$("sub").value.trim().replace(/\//g,"\\");
+ const sub=subPath().replace(/\//g,"\\");
+ const show=$("show").value.trim(),season=$("season").value.trim(),tv=isTvLib();
+ let hint="";
+ if(show){if(!shows.has(show))hint=`<span class="new">📁 New folder "${esc(show)}" will be created on this drive</span>`;
+  else if(tv&&season&&!seasons.has(season))hint=`<span class="hit">✓ Found "${esc(show)}"</span> · <span class="new">📁 new season folder "${esc(season)}"</span>`;
+  else hint=`<span class="hit">✓ Found "${esc(show)}"${tv&&season?" / "+esc(season):""} on this drive</span>`}
+ $("subhint").innerHTML=hint;
  $("dest").innerHTML=folder?`<b>Lands in:</b> ${esc(folder+(sub?(folder.endsWith("\\")?"":"\\")+sub:""))}`:`<span class="warn">No drive available for this library</span>`;
 }
 async function load(path){
@@ -1919,11 +2017,12 @@ function renderRows(){
   const badge=t?(t.complete?'<span class="badge done">✓ ready</span>':`<span class="badge dl">⬇ ${t.pct}%</span>`):"";
   if(busy&&picked.has(e.path))picked.delete(e.path);const on=picked.has(e.path);
   return `<div class="row ${on?"sel":""}"><input type=checkbox data-p="${esc(e.path)}" ${on?"checked":""} ${busy?'disabled title="Still downloading"':""} onchange="pick(this)">
-   <span class="n">${e.dir?`<span class="dir" data-p="${esc(e.path)}" onclick="load(this.dataset.p)">📁 ${esc(e.name)}</span>`:"📄 "+esc(e.name)}${badge}</span>
+   <span class="n">${e.dir?`<span class="dir" data-p="${esc(e.path)}" onclick="load(this.dataset.p)">📁 ${qual(e.name)}${esc(e.name)}</span>`:"📄 "+qual(e.name)+esc(e.name)}${badge}</span>
    <span class="sz">${e.dir?(t?fmt(t.size):""):fmt(e.size)}</span><span class="dt" title="${e.mtime?new Date(e.mtime*1000).toLocaleString():""}">${fdate(e.mtime)}</span></div>`}).join("")||'<div class="row"><span></span><span class="muted">Empty folder</span></div>';
  updateGo();
 }
-function pick(cb){cb.checked?picked.set(cb.dataset.p,1):picked.delete(cb.dataset.p);cb.closest(".row").classList.toggle("sel",cb.checked);updateGo()}
+function pick(cb){cb.checked?picked.set(cb.dataset.p,1):picked.delete(cb.dataset.p);cb.closest(".row").classList.toggle("sel",cb.checked);updateGo();
+ if(cb.checked&&picked.size==1)autoPlace(cb.dataset.p.split("/").pop())}
 function updateGo(){const n=picked.size;$("go").disabled=!n;$("go").classList.toggle("pulse",n>0);$("gocount").textContent=n?`Send ${n}`:"Pick files"}
 async function sendTorrents(files){
  if(!files||!files.length)return;
@@ -1949,7 +2048,7 @@ async function torrents(){
 }
 async function openConfirm(){
  if(!folder){alert("No available drive for this library.");return}
- const subfolder=$("sub").value.trim(),paths=[...picked.keys()];
+ const subfolder=subPath(),paths=[...picked.keys()];
  const q=new URLSearchParams({library:lib.name,folder,subfolder});paths.forEach(p=>q.append("path",p));
  let chk;try{chk=await api("/api/check?"+q)}catch(e){alert(e.message);return}
  pendingCheck={paths,subfolder};
