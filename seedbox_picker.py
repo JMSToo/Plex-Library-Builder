@@ -844,6 +844,25 @@ def api_search_enabled():
     return jsonify(enabled=bool(p.get("url") and p.get("api_key")))
 
 
+_SEARCH_CACHE = {}
+_INDEXERS = {"at": 0, "list": None}
+
+
+@app.get("/api/indexers")
+def api_indexers():
+    """The trackers set up in Prowlarr, so the page can ask each one at the same time."""
+    base, key = prowlarr_cfg()
+    if _INDEXERS["list"] is None or time.time() - _INDEXERS["at"] > 600:
+        try:
+            raw, _ = prowlarr_get(f"{base}/api/v1/indexer", key, timeout=20)
+            _INDEXERS["list"] = [{"id": i["id"], "name": i.get("name", "")} for i in json.loads(raw)
+                                 if i.get("enable") and i.get("protocol") in (None, "torrent")]
+            _INDEXERS["at"] = time.time()
+        except Exception as ex:
+            return jsonify(indexers=[], error=str(ex))
+    return jsonify(indexers=_INDEXERS["list"])
+
+
 @app.get("/api/search")
 def api_search():
     base, key = prowlarr_cfg()
@@ -851,33 +870,32 @@ def api_search():
     if not q:
         abort(400, "Type something to search for")
     cat = request.args.get("cat", "")
+    ix = request.args.get("indexer", "")
+    ck = (q.lower(), cat, ix)
+    hit = _SEARCH_CACHE.get(ck)
+    if hit and time.time() - hit[0] < 300:
+        return jsonify(results=hit[1], cached=True, secs=0)
     params = [("query", q), ("type", "search"), ("limit", "100")]
     for c in {"movies": ["2000"], "tv": ["5000"], "audio": ["3000", "7000"]}.get(cat, []):
         params.append(("categories", c))
+    if ix.isdigit():
+        params.append(("indexerIds", ix))
     url = f"{base}/api/v1/search?{urllib.parse.urlencode(params)}"
+    t0 = time.time()
     try:
         raw, _ = prowlarr_get(url, key, timeout=90)
     except urllib.error.HTTPError as ex:
         abort(502, f"Prowlarr said {ex.code} {ex.reason}" + (" (check api_key)" if ex.code == 401 else ""))
     except Exception as ex:
         abort(502, f"Could not reach Prowlarr at {base} ({ex}). Is it running on your main PC?")
-    out = []
-    for r in json.loads(raw):
-        if r.get("protocol") not in (None, "torrent") or not r.get("downloadUrl"):
-            continue
-        out.append({
-            "title": r.get("title", ""),
-            "indexer": r.get("indexer", ""),
-            "size": r.get("size") or 0,
-            "seeders": r.get("seeders") or 0,
-            "leechers": r.get("leechers") or 0,
-            "date": r.get("publishDate", ""),
-            "cats": [c.get("name", "") for c in (r.get("categories") or [])][:2],
-            "url": r["downloadUrl"],
-            "info": r.get("infoUrl") or "",
-        })
+    secs = round(time.time() - t0, 1)
+    out = _prowlarr_results(raw)
+    print(f"[search] {q!r} indexer={ix or 'all'}: {len(out)} results in {secs}s")
     out.sort(key=lambda x: x["seeders"], reverse=True)
-    return jsonify(results=out)
+    if len(_SEARCH_CACHE) > 200:
+        _SEARCH_CACHE.clear()
+    _SEARCH_CACHE[ck] = (time.time(), out)
+    return jsonify(results=out, secs=secs)
 
 
 ICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d1640"/><stop offset=".55" stop-color="#0d1019"/><stop offset="1" stop-color="#3a2a08"/></linearGradient><linearGradient id="cl" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4cc9f0"/><stop offset="1" stop-color="#7c5cff"/></linearGradient><linearGradient id="tv" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffcd57"/><stop offset="1" stop-color="#e5a00d"/></linearGradient><linearGradient id="ar" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4cc9f0"/><stop offset="1" stop-color="#ffcd57"/></linearGradient><filter id="gl" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="14" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs><rect width="512" height="512" rx="112" fill="url(#bg)"/><g filter="url(#gl)"><path d="M150 232a62 62 0 0 1 8-123 86 86 0 0 1 164-14 66 66 0 0 1 40 137z" fill="url(#cl)"/><rect x="112" y="300" width="288" height="150" rx="26" fill="url(#tv)"/></g><rect x="132" y="318" width="248" height="112" rx="14" fill="#0d1019"/><path d="M226 352v50l46-25z" fill="#ffcd57"/><path d="M256 176v104" stroke="url(#ar)" stroke-width="34" stroke-linecap="round"/><path d="M214 248l42 44 42-44" stroke="#ffcd57" stroke-width="34" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>'
@@ -2183,10 +2201,11 @@ function wantFind(q){const st=colState();if(st.find){toggleCol("find")}
 let resSort="seeders",resRanked=false,resNote="";
 const RSORT={seeders:(a,b)=>b.seeders-a.seeders||(b.grabs||0)-(a.grabs||0),grabs:(a,b)=>(b.grabs||0)-(a.grabs||0)||b.seeders-a.seeders,
  size:(a,b)=>b.size-a.size,new:(a,b)=>(b.date||"").localeCompare(a.date||"")};
-function sortRes(k){resSort=k;if(browsing&&k!="size"){bsort=k;localStorage.bsort=k;renderDisc()}showResults(lastResults,resRanked,resNote,true)}
-function showResults(list,ranked,note,keep){if(!keep&&browsing)resSort=bsort;resRanked=ranked;resNote=note||"";list=[...list].sort(RSORT[resSort]||RSORT.seeders);lastResults=list;
- const hd=[["size","Size"],["seeders","▲ Seeds"],["grabs","⤓ Snatched"]].map(([k,n])=>`<span class="${resSort==k?"on":""}" onclick="sortRes('${k}')">${n}</span>`).join("");
- $("sres").innerHTML=(note?`<div class="muted" style="padding:6px 10px">${esc(note)}</div>`:"")+(list.length?`<div class="reshead ${ranked?"ranked":""}">${ranked?"<span class='l'>#</span>":""}<span class="l" style="cursor:pointer" onclick="sortRes('new')">${resSort=="new"?"<b style='color:var(--seed2)'>Newest first</b>":"Name · age"}</span>${hd}<span></span></div>`:"")+(list.length?list.map((r,i)=>`<div class="res ${ranked?"ranked":""}">${ranked?`<span class="rank">${i+1}</span>`:""}<div class="t"><div title="${esc(r.title)}">${qual(r.title)}${esc(r.title)}</div>
+let resDir=1;
+function sortRes(k){if(k==resSort)resDir=-resDir;else resDir=1;resSort=k;if(browsing&&k!="size"){bsort=k;localStorage.bsort=k;renderDisc()}showResults(lastResults,resRanked,resNote,true)}
+function showResults(list,ranked,note,keep){if(!keep&&browsing){resSort=bsort;resDir=1}resRanked=ranked;resNote=note||"";const cmp=RSORT[resSort]||RSORT.seeders;list=[...list].sort((a,b)=>cmp(a,b)*resDir);lastResults=list;
+ const hd=[["size","Size"],["seeders","▲ Seeds"],["grabs","⤓ Snatched"]].map(([k,n])=>`<span class="${resSort==k?"on":""}" onclick="sortRes('${k}')" title="Click again to reverse">${n}${resSort==k?(resDir>0?" ▼":" ▲"):""}</span>`).join("");
+ $("sres").innerHTML=(note?`<div class="muted" style="padding:6px 10px">${esc(note)}</div>`:"")+(list.length?`<div class="reshead ${ranked?"ranked":""}">${ranked?"<span class='l'>#</span>":""}<span class="l" style="cursor:pointer" onclick="sortRes('new')">${resSort=="new"?`<b style='color:var(--seed2)'>${resDir>0?"Newest first":"Oldest first"}</b>`:"Name · age"}</span>${hd}<span></span></div>`:"")+(list.length?list.map((r,i)=>`<div class="res ${ranked?"ranked":""}">${ranked?`<span class="rank">${i+1}</span>`:""}<div class="t"><div title="${esc(r.title)}">${qual(r.title)}${esc(r.title)}</div>
    <div class="meta"><span class="ix">${esc(r.indexer)}</span>${esc(r.cats.filter(Boolean).join(" · "))}${r.date?" · "+ago(r.date):""}</div></div>
    <span class="sz">${fmt(r.size)}</span><span class="seed" title="seeders / leechers">▲${r.seeders}</span><span class="grab" title="times snatched">⤓${r.grabs||0}</span>
    <button class="get" id="get${i}" onclick="grab(${i})">Get</button></div>`).join(""):'<div class="muted" style="padding:10px">Nothing here for that time range.</div>');
@@ -2196,12 +2215,21 @@ function clearSearch(){$("q").value="";lastResults=[];loadBrowse();qClearShow();
 function colState(){try{return JSON.parse(localStorage.collapsed||"{}")}catch(e){return{}}}
 function applyCols(){const st=colState();document.querySelectorAll("[data-col]").forEach(el=>el.classList.toggle("collapsed",!!st[el.dataset.col]))}
 function toggleCol(k){const st=colState();st[k]=!st[k];localStorage.collapsed=JSON.stringify(st);applyCols()}
+let indexers=null,searchSeq=0;
 async function doSearch(){
  const q=$("q").value.trim();if(!q){clearSearch();return}
- browsing=false;browseSeq++;$("disc").style.display="none";
+ browsing=false;browseSeq++;$("disc").style.display="none";const my=++searchSeq,cat=$("qcat").value;
  $("sres").innerHTML='<div class="muted" style="padding:10px">🔎 Searching your trackers...</div>';qClearShow();
- try{const d=await api("/api/search?"+new URLSearchParams({q,cat:$("qcat").value}));showResults(d.results,false);
- }catch(e){$("sres").innerHTML=`<div class="warn" style="padding:10px">${esc(e.message)}</div>`}
+ if(indexers===null){try{indexers=(await api("/api/indexers")).indexers}catch(e){indexers=[]}}
+ const ixs=indexers.length>1?indexers:[{id:"",name:"your trackers"}];
+ const st=Object.fromEntries(ixs.map(i=>[i.id,"⏳"]));let all=[],errs=[];const t0=Date.now();
+ const status=()=>ixs.map(i=>`${esc(i.name)} ${st[i.id]}`).join(" · ");
+ const paint=()=>{if(my!=searchSeq)return;showResults(all,false,status());if(!all.length&&Object.values(st).includes("⏳"))$("sres").innerHTML=`<div class="muted" style="padding:10px">🔎 ${status()}</div>`};
+ await Promise.all(ixs.map(async i=>{
+  try{const d=await api("/api/search?"+new URLSearchParams({q,cat,indexer:i.id}));all=all.concat(d.results);st[i.id]=`✓ ${d.results.length} (${d.cached?"instant":((Date.now()-t0)/1000).toFixed(1)+"s"})`}
+  catch(e){st[i.id]="⚠";errs.push(`${i.name}: ${e.message}`)}
+  paint()}));
+ if(my==searchSeq&&!all.length&&errs.length)$("sres").innerHTML=`<div class="warn" style="padding:10px">${esc(errs.join(" · "))}</div>`;
 }
 async function grab(i){
  const r=lastResults[i];if(!folder){alert("Pick a drive on the Plex PC side first.");return}
