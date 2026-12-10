@@ -997,6 +997,180 @@ def api_browse():
     return jsonify(results=win[:60], total=len(win), note=note)
 
 
+# --------------------------------------------------------------------------
+# Want list: compare a Letterboxd / IMDb list (or a pasted list or CSV export)
+# against what's already in your Plex folders. Read-only.
+# --------------------------------------------------------------------------
+
+import re as _re
+import html as _html
+import csv as _csv
+
+_YEAR_RE = _re.compile(r"^(.*?)[\s._(\[-]+((?:19|20)\d{2})(?:[\s._)\]-]|$)")
+_JUNK_RE = _re.compile(r"\b(2160p|1080p|720p|480p|bluray|blu-ray|web-?dl|webrip|remux|x26[45]|h\.?26[45]|hdr|uhd)\b", _re.I)
+
+
+def _title_year(name):
+    """'Dune Part Two (2024)' or 'Dune.Part.Two.2024.2160p...' -> ('dune part two', 2024)."""
+    n = _re.sub(r"\.(mkv|mp4|avi|m4v|ts)$", "", name, flags=_re.I)
+    m = _YEAR_RE.match(n)
+    if m and m.group(1).strip():
+        return m.group(1), int(m.group(2))
+    j = _JUNK_RE.search(n)
+    return (n[:j.start()] if j else n), None
+
+
+def _key(title):
+    import unicodedata
+    t = unicodedata.normalize("NFKD", _html.unescape(title)).encode("ascii", "ignore").decode().lower().replace("&", "and")
+    t = _re.sub(r"^(the|a|an)\s+", "", t.strip())
+    t = t.replace("’", "'")
+    return _re.sub(r"[^a-z0-9]+", "", t)
+
+
+def _http_text(url, timeout=30):
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9"})
+    with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def _letterboxd_items(url):
+    m = _re.match(r"https?://(?:www\.)?letterboxd\.com/([^/]+)/(list|watchlist)(?:/([^/]+))?", url)
+    if not m:
+        abort(400, "That doesn't look like a Letterboxd list address.")
+    base = f"https://letterboxd.com/{m.group(1)}/{m.group(2)}/" + (f"{m.group(3)}/" if m.group(2) == "list" and m.group(3) else "")
+    items, seen = [], set()
+    for page in range(1, 61):
+        try:
+            html_ = _http_text(base + (f"page/{page}/" if page > 1 else ""))
+        except urllib.error.HTTPError as ex:
+            if page > 1 and ex.code == 404:
+                break
+            abort(502, f"Letterboxd said {ex.code}. If the list is private or Letterboxd blocks the request, "
+                       "export it as CSV (list page → Export) and paste or upload that instead.")
+        found = []
+        for pat in (r'data-item-full-display-name="([^"]+)"', r'data-item-name="([^"]+)"',
+                    r'alt="Poster for ([^"]+)"', r'data-film-name="([^"]+)"'):
+            found = _re.findall(pat, html_)
+            if found:
+                break
+        new = 0
+        for raw in found:
+            name = _html.unescape(raw)
+            ym = _re.match(r"^(.*)\s\(((?:19|20)\d{2})\)$", name)
+            t, y = (ym.group(1), int(ym.group(2))) if ym else (name, None)
+            if (t, y) in seen:
+                continue
+            seen.add((t, y))
+            items.append({"title": t, "year": y})
+            new += 1
+        if not new or f"/page/{page + 1}/" not in html_:
+            break
+    if not items:
+        abort(502, "Couldn't read any films from that Letterboxd page (it may have changed, or blocked the request). "
+                   "Export the list as CSV and paste it instead.")
+    return items
+
+
+def _imdb_items(url):
+    m = _re.search(r"imdb\.com/list/(ls\d+)", url)
+    if not m:
+        abort(400, "For IMDb, use a list address like https://www.imdb.com/list/ls012345678/ (or paste its CSV export).")
+    html_ = _http_text(f"https://www.imdb.com/list/{m.group(1)}/")
+    items = []
+    for block in _re.findall(r'<script type="application/ld\+json">(.*?)</script>', html_, _re.S):
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        for el in (data.get("itemListElement") or []) if isinstance(data, dict) else []:
+            it = el.get("item") or {}
+            if it.get("name"):
+                items.append({"title": _html.unescape(it["name"]), "year": None})
+    if not items:
+        abort(502, "Couldn't read that IMDb list. Export it as CSV from IMDb and paste it instead.")
+    return items
+
+
+def _text_items(text):
+    """A pasted list: Letterboxd/IMDb CSV exports, or one 'Title (Year)' per line."""
+    lines = [l for l in text.replace("\r", "").split("\n")]
+    for i, l in enumerate(lines[:20]):
+        cols = [c.strip().lower() for c in next(_csv.reader([l]), [])]
+        tcol = next((cols.index(c) for c in ("title", "name") if c in cols), None)
+        if tcol is not None and "year" in cols:
+            ycol, items = cols.index("year"), []
+            for row in _csv.reader(lines[i + 1:]):
+                if len(row) > max(tcol, ycol) and row[tcol].strip():
+                    y = row[ycol].strip()
+                    items.append({"title": row[tcol].strip(), "year": int(y) if y.isdigit() else None})
+            return items
+    items = []
+    for l in lines:
+        l = _re.sub(r"^\s*\d+[.)]\s+", "", l).strip()
+        if not l:
+            continue
+        ym = _re.match(r"^(.*?)\s*[(\[]?((?:19|20)\d{2})[)\]]?$", l)
+        items.append({"title": ym.group(1).strip(" -–,"), "year": int(ym.group(2))} if ym and ym.group(1).strip()
+                     else {"title": l, "year": None})
+    return items
+
+
+def _library_index(kinds):
+    """Everything in the Plex folders of the given library kinds: {key: [years]}."""
+    idx = {}
+    count = 0
+    for name, lib in CFG["libraries"].items():
+        if library_kind(name) not in kinds:
+            continue
+        for folder in lib["paths"]:
+            base = real_path(folder)
+            try:
+                entries = list(os.scandir(base))
+            except OSError:
+                continue
+            todo = [(e, 0) for e in entries]
+            while todo:
+                e, depth = todo.pop()
+                t, y = _title_year(e.name)
+                k = _key(t.replace(".", " ").replace("_", " "))
+                if k:
+                    idx.setdefault(k, set()).add(y)
+                    count += 1
+                # a plain folder without a year (e.g. "A-C" or "Collections") may hold movies inside
+                if depth == 0 and y is None and e.is_dir() and not e.name.lower().startswith("season"):
+                    try:
+                        todo += [(c, 1) for c in os.scandir(e.path) if c.is_dir() or c.name.lower().endswith((".mkv", ".mp4", ".avi", ".m4v"))]
+                    except OSError:
+                        pass
+    return idx, count
+
+
+@app.post("/api/wantlist")
+def api_wantlist():
+    b = request.get_json(force=True) or {}
+    url, text = (b.get("url") or "").strip(), b.get("text") or ""
+    kind = b.get("kind") or "movie"
+    if url:
+        items = _letterboxd_items(url) if "letterboxd.com" in url else _imdb_items(url) if "imdb.com" in url else None
+        if items is None:
+            abort(400, "Paste a Letterboxd or IMDb list address, or the list itself.")
+    elif text.strip():
+        items = _text_items(text)
+    else:
+        abort(400, "Paste a list address or a list first.")
+    idx, scanned = _library_index({"movie"} if kind == "movie" else {"tv", "anime"})
+    have = 0
+    for it in items:
+        years = idx.get(_key(it["title"]))
+        ok = bool(years) and (it["year"] is None or None in years or any(abs(it["year"] - y) <= 1 for y in years if y))
+        it["have"] = ok
+        have += ok
+    return jsonify(items=items, have=have, total=len(items), scanned=scanned)
+
+
 def load_auto():
     if os.path.exists(AUTO_PATH):
         with open(AUTO_PATH, "r", encoding="utf-8") as f:
@@ -1472,6 +1646,20 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 .pane{background:var(--panel);border:1px solid var(--line);border-radius:18px;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.35)}
 .pane.seed{border-top:3px solid var(--seed)}
 .pane.find{border-top:3px solid var(--seed2)}
+.pane.want{border-top:3px solid var(--ok)}
+.want .ph .ic{filter:drop-shadow(0 0 10px rgba(61,220,151,.5))}
+.wl-in{display:flex;gap:8px}.wl-in input{flex:1;padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:#0f131c;color:var(--txt);font-size:14px}
+.wl-in select{background:#1a2030;color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:0 8px}
+#wtext{width:100%;padding:10px;border-radius:12px;border:1px solid var(--line);background:#0f131c;color:var(--txt);font-family:inherit}
+.wsum{display:flex;align-items:center;gap:12px;margin:12px 0 8px;flex-wrap:wrap}
+.wring{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;font-weight:800;font-size:13px}
+.wring span{width:44px;height:44px;border-radius:50%;background:var(--panel);display:grid;place-items:center}
+.wtabs{display:flex;gap:6px}
+.wlist{max-height:46vh;overflow:auto;border:1px solid var(--line);border-radius:12px}
+.wi{display:grid;grid-template-columns:34px 1fr auto;gap:8px;align-items:center;padding:7px 10px;border-bottom:1px solid #1b2232;font-size:13px}
+.wi .n{color:#4b5468;font-size:11px;text-align:right}.wi .y{color:var(--mut)}
+.wi.have{opacity:.55}.wi .ok{color:var(--ok);font-size:12px}
+.wi button{background:#253047;color:var(--txt);border:0;border-radius:9px;padding:5px 10px;cursor:pointer;font-size:12px}.wi button:hover{background:var(--seed);color:#0b0e14}
 .find .ph .ic{filter:drop-shadow(0 0 10px rgba(76,201,240,.6))}
 .leftcol{display:flex;flex-direction:column;gap:14px;min-width:0}
 .pane.plex{border-top:3px solid var(--plex)}
@@ -1718,6 +1906,18 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
    </div>
   </div>
  </section>
+ <section class="pane want" data-col="want">
+  <div class="ph" onclick="toggleCol('want')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">🎯</span><div><h2>Want list</h2><div class="tag">What's on your list that you don't have yet</div></div></div>
+  <div class="body">
+   <div class="wl-in"><input id="wurl" placeholder="Paste a Letterboxd or IMDb list address" autocomplete="off" onkeydown="if(event.key=='Enter')wantCheck()">
+    <select id="wkind"><option value="movie">Movies</option><option value="tv">TV shows</option></select>
+    <button class="sbtn" onclick="wantCheck()">Check</button></div>
+   <div class="muted" style="margin:6px 2px"><span class="link" onclick="$('wtextwrap').style.display=$('wtextwrap').style.display=='none'?'block':'none'">or paste a list / CSV export</span></div>
+   <div id="wtextwrap" style="display:none"><textarea id="wtext" rows="5" placeholder="One per line, like: The Godfather (1972)&#10;Or paste a Letterboxd / IMDb CSV export"></textarea>
+    <label class="link" style="display:inline-block;margin-top:4px">📄 open a .csv file<input type="file" accept=".csv,.txt" style="display:none" onchange="wantFile(this.files[0])"></label></div>
+   <div id="wsum"></div><div id="wres"></div>
+  </div>
+ </section>
  <section class="pane seed" data-col="seed">
   <div class="ph" onclick="toggleCol('seed')"><button class="tog" title="Collapse / expand">▾</button><span class="ic">☁️</span><div><h2>Seedbox</h2><div class="tag">Your downloads in the cloud</div></div><span class="grow"></span><button class="btn" onclick="event.stopPropagation();load(cur);torrents()">↻ Refresh</button></div>
   <div class="body">
@@ -1797,7 +1997,7 @@ async function init(){
   d.ondrop=e=>{e.preventDefault();d.classList.remove("over");sendTorrents(e.dataTransfer.files)}}
  torrents();setInterval(torrents,5000);
  try{const se=await api("/api/search_enabled");if(se.enabled){$("findpane").style.display="block";loadBrowse()}}catch(e){}
- applyCols();if(localStorage.finOpen)$("findrawer").open=true;
+ applyCols();if(localStorage.finOpen)$("findrawer").open=true;if(localStorage.wurl)$("wurl").value=localStorage.wurl;
  renderSortHead();autos();setInterval(autos,3000);
  checkUpdate();setInterval(checkUpdate,10*60*1000);
 }
@@ -1831,6 +2031,26 @@ function qual(n){const b=[],t=" "+n.replace(/[._]/g," ")+" ";
  if(/\b(dv|dovi|dolby vision)\b/i.test(t))b.push(["fx","DV"]);else if(/\bhdr(10)?(\+|plus)?\b/i.test(t))b.push(["fx","HDR"]);
  if(/\bremux\b/i.test(t))b.push(["rx","REMUX"]);
  return b.length?`<span class="qb">${b.map(([c,x])=>`<i class="${c}">${x}</i>`).join("")}</span>`:""}
+let wantItems=[],wantShow="missing";
+function wantFile(f){if(!f)return;const r=new FileReader();r.onload=()=>{$("wtext").value=r.result;$("wurl").value="";wantCheck()};r.readAsText(f)}
+async function wantCheck(){
+ const url=$("wurl").value.trim(),text=$("wtext").value;localStorage.wurl=url;
+ $("wsum").innerHTML='<div class="muted" style="margin:10px 2px">🎯 Reading the list and checking your Plex folders... (big lists take a minute)</div>';$("wres").innerHTML="";
+ try{const d=await api("/api/wantlist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,text:url?"":text,kind:$("wkind").value})});
+  wantItems=d.items.map((x,i)=>({...x,n:i+1}));const pct=d.total?Math.round(100*d.have/d.total):0;
+  $("wsum").innerHTML=`<div class="wsum"><div class="wring" style="background:conic-gradient(var(--ok) ${pct}%,#253047 0)"><span>${pct}%</span></div>
+   <div><b>You have ${d.have} of ${d.total}</b><div class="muted">${d.total-d.have} still to get · checked ${d.scanned} items in your Plex folders</div></div>
+   <span style="flex:1"></span><div class="pills wtabs" id="wtabs"></div></div>`;renderWant();
+ }catch(e){$("wsum").innerHTML=`<div class="warn" style="margin:10px 2px">${esc(e.message)}</div>`}
+}
+function renderWant(){
+ $("wtabs").innerHTML=[["missing","Missing"],["have","Have"],["all","All"]].map(([k,n])=>`<button class="${k==wantShow?"on":""}" onclick="wantShow='${k}';renderWant()">${n}</button>`).join("");
+ const list=wantItems.filter(x=>wantShow=="all"||(wantShow=="have")==x.have);
+ $("wres").innerHTML=list.length?`<div class="wlist">${list.map(x=>`<div class="wi ${x.have?"have":""}"><span class="n">${x.n}</span><span>${esc(x.title)} <span class="y">${x.year||""}</span></span>
+  ${x.have?'<span class="ok">✓ in Plex</span>':`<button onclick='wantFind(${esc(JSON.stringify(x.title+(x.year?" "+x.year:"")))})'>🔍 Find</button>`}</div>`).join("")}</div>`:'<div class="muted" style="padding:8px">Nothing here.</div>'}
+function wantFind(q){const st=colState();if(st.find){toggleCol("find")}
+ const i=libForCat($("wkind").value=="tv"?"tv":"movies");if(i>=0&&libs[i]!==lib)pickLib(i);
+ $("q").value=q;$("qcat").value=$("wkind").value=="tv"?"tv":"movies";doSearch();$("findpane").scrollIntoView({behavior:"smooth",block:"start"})}
 let resSort="seeders",resRanked=false,resNote="";
 const RSORT={seeders:(a,b)=>b.seeders-a.seeders||(b.grabs||0)-(a.grabs||0),grabs:(a,b)=>(b.grabs||0)-(a.grabs||0)||b.seeders-a.seeders,
  size:(a,b)=>b.size-a.size,new:(a,b)=>(b.date||"").localeCompare(a.date||"")};
