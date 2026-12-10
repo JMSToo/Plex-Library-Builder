@@ -1075,22 +1075,62 @@ def _letterboxd_items(url):
 
 
 def _imdb_items(url):
-    m = _re.search(r"imdb\.com/list/(ls\d+)", url)
+    m = _re.search(r"imdb\.com/(?:[a-z]{2}/)?list/(ls\d+)", url)
     if not m:
         abort(400, "For IMDb, use a list address like https://www.imdb.com/list/ls012345678/ (or paste its CSV export).")
-    html_ = _http_text(f"https://www.imdb.com/list/{m.group(1)}/")
-    items = []
-    for block in _re.findall(r'<script type="application/ld\+json">(.*?)</script>', html_, _re.S):
+    items, seen = [], set()
+
+    def walk(o, found):
+        """Find title entries anywhere in IMDb's page data: {id: tt..., titleText: {text}, releaseYear: {year}}."""
+        if isinstance(o, dict):
+            tid, tt = o.get("id"), o.get("titleText")
+            if isinstance(tid, str) and tid.startswith("tt") and isinstance(tt, dict) and tt.get("text"):
+                ry = o.get("releaseYear") or {}
+                found.append((tid, tt["text"], ry.get("year") if isinstance(ry, dict) else None))
+            for v in o.values():
+                walk(v, found)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v, found)
+
+    for page in range(1, 41):
         try:
-            data = json.loads(block)
-        except ValueError:
-            continue
-        for el in (data.get("itemListElement") or []) if isinstance(data, dict) else []:
-            it = el.get("item") or {}
-            if it.get("name"):
-                items.append({"title": _html.unescape(it["name"]), "year": None})
+            html_ = _http_text(f"https://www.imdb.com/list/{m.group(1)}/" + (f"?page={page}" if page > 1 else ""))
+        except urllib.error.HTTPError as ex:
+            if items:
+                break
+            abort(502, f"IMDb said {ex.code}. If the list is private or IMDb blocks the request, "
+                       "export it as CSV from IMDb (list page → ⋮ → Export) and paste that instead.")
+        found = []
+        nd = _re.search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', html_, _re.S)
+        if nd:
+            try:
+                walk(json.loads(nd.group(1)), found)
+            except ValueError:
+                pass
+        if not found:  # older layout: schema.org list (titles only)
+            for block in _re.findall(r'<script type="application/ld\+json">(.*?)</script>', html_, _re.S):
+                try:
+                    data = json.loads(block)
+                except ValueError:
+                    continue
+                for el in (data.get("itemListElement") or []) if isinstance(data, dict) else []:
+                    it = el.get("item") or {}
+                    tid = _re.search(r"tt\d+", it.get("url") or "")
+                    if it.get("name"):
+                        found.append((tid.group(0) if tid else it["name"], _html.unescape(it["name"]), None))
+        new = 0
+        for tid, title, year in found:
+            if tid in seen:
+                continue
+            seen.add(tid)
+            items.append({"title": _html.unescape(title), "year": year if isinstance(year, int) else None})
+            new += 1
+        if not new:
+            break
     if not items:
-        abort(502, "Couldn't read that IMDb list. Export it as CSV from IMDb and paste it instead.")
+        abort(502, "Couldn't read that IMDb list (IMDb may have blocked the request). "
+                   "Export it as CSV from IMDb (list page → ⋮ → Export) and paste that instead.")
     return items
 
 
