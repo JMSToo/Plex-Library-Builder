@@ -1222,11 +1222,55 @@ def _library_index(kinds):
                     idx.setdefault(k, set()).add(y)
                     count += 1
                 # a plain folder without a year (e.g. "A-C" or "Collections") may hold movies inside
-                if depth == 0 and y is None and e.is_dir() and not e.name.lower().startswith("season"):
+                if depth < 2 and y is None and e.is_dir() and not e.name.lower().startswith("season"):
                     try:
-                        todo += [(c, 1) for c in os.scandir(e.path) if c.is_dir() or c.name.lower().endswith((".mkv", ".mp4", ".avi", ".m4v"))]
+                        todo += [(c, depth + 1) for c in os.scandir(e.path) if c.is_dir() or c.name.lower().endswith((".mkv", ".mp4", ".avi", ".m4v"))]
                     except OSError:
                         pass
+    return idx, count
+
+
+def _plex_token():
+    tok = (CFG.get("plex") or {}).get("token") or ""
+    if tok or not IS_WINDOWS:
+        return tok
+    try:  # Plex Media Server on this PC keeps its own sign-in token here
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Plex, Inc.\Plex Media Server") as k:
+            return winreg.QueryValueEx(k, "PlexOnlineToken")[0] or ""
+    except OSError:
+        return ""
+
+
+def _plex_index(kind):
+    """Titles and years straight from Plex Media Server on this PC (what Plex itself shows)."""
+    base = ((CFG.get("plex") or {}).get("url") or "http://127.0.0.1:32400").rstrip("/")
+    tok = _plex_token()
+
+    def get(path):
+        req = urllib.request.Request(base + path, headers={"Accept": "application/json", **({"X-Plex-Token": tok} if tok else {})})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode("utf-8", "replace"))
+
+    try:
+        secs = get("/library/sections").get("MediaContainer", {}).get("Directory", [])
+    except Exception as ex:
+        print(f"[want list] Plex not reachable ({ex}); using folder scan only")
+        return None, 0
+    want_type = "movie" if kind == "movie" else "show"
+    idx, count = {}, 0
+    for sec in secs:
+        if sec.get("type") != want_type:
+            continue
+        try:
+            items = get(f"/library/sections/{sec['key']}/all").get("MediaContainer", {}).get("Metadata", [])
+        except Exception as ex:
+            print(f"[want list] Plex section {sec.get('title')}: {ex}")
+            continue
+        for it in items:
+            for t in {it.get("title"), it.get("originalTitle")} - {None, ""}:
+                idx.setdefault(_key(t), set()).add(it.get("year"))
+            count += 1
     return idx, count
 
 
@@ -1244,13 +1288,16 @@ def api_wantlist():
     else:
         abort(400, "Paste a list address or a list first.")
     idx, scanned = _library_index({"movie"} if kind == "movie" else {"tv", "anime"})
+    pidx, pcount = _plex_index(kind)
+    for k, ys in (pidx or {}).items():
+        idx.setdefault(k, set()).update(ys)
     have = 0
     for it in items:
         years = idx.get(_key(it["title"]))
         ok = bool(years) and (it["year"] is None or None in years or any(abs(it["year"] - y) <= 1 for y in years if y))
         it["have"] = ok
         have += ok
-    return jsonify(items=items, have=have, total=len(items), scanned=scanned)
+    return jsonify(items=items, have=have, total=len(items), scanned=scanned, plex=pcount if pidx is not None else None)
 
 
 def load_auto():
@@ -2121,7 +2168,7 @@ async function wantCheck(){
  try{const d=await api("/api/wantlist",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url,text:useText?text:"",kind:$("wkind").value})});
   wantItems=d.items.map((x,i)=>({...x,n:i+1}));const pct=d.total?Math.round(100*d.have/d.total):0;
   $("wsum").innerHTML=`<div class="wsum"><div class="wring" style="background:conic-gradient(var(--ok) ${pct}%,#253047 0)"><span>${pct}%</span></div>
-   <div><b>You have ${d.have} of ${d.total}</b><div class="muted">${d.total-d.have} still to get · checked ${d.scanned} items in your Plex folders</div></div>
+   <div><b>You have ${d.have} of ${d.total}</b><div class="muted">${d.total-d.have} still to get · checked ${d.plex!=null?d.plex+" titles in Plex and ":""}${d.scanned} items in your Plex folders</div></div>
    <span style="flex:1"></span><div class="pills wtabs" id="wtabs"></div></div>`;renderWant();
  }catch(e){$("wsum").innerHTML=`<div class="warn" style="margin:10px 2px">${esc(e.message)}</div>`;if(/Ctrl\+A/.test(e.message)){$("wtextwrap").style.display="block";$("wtext").focus()}}
 }
