@@ -418,7 +418,7 @@ def api_config():
     return jsonify(
         root=CFG["seedbox"]["remote_root"],
         start=CFG["seedbox"]["downloads_dir"],
-        can_add=bool(CFG["seedbox"]["watch_dir"]),
+        can_add=bool(CFG["seedbox"]["watch_dir"] or (CFG.get("rutorrent") or {}).get("url")),
         libraries=[{"name": n, "folders": [folder_info(p) for p in lib["paths"]]}
                    for n, lib in CFG["libraries"].items()],
         pin_required=bool(CFG.get("access_pin")),
@@ -707,7 +707,9 @@ def auto_map_seedbox_dirs():
         if not kind:
             continue
         exact = [e for e in subs if e["name"].lower() == n.lower()]
-        match = exact or [e for e in subs if library_kind(e["name"]) == kind]
+        # only plain folder names like "Movies" or "TV-Shows", never a download such as Some.Movie.2024.1080p
+        plain = [e for e in subs if len(e["name"]) <= 24 and "." not in e["name"] and not any(c.isdigit() for c in e["name"])]
+        match = exact or [e for e in plain if library_kind(e["name"]) == kind]
         if len(match) >= 1:
             found[n] = match[0]["path"]
     if found:
@@ -741,7 +743,8 @@ def add_via_rutorrent(filename, data, ftp_dir, label):
     abs_dir = home + "/" + ftp_dir.strip("/")
     boundary = "----seedboxpicker" + uuid.uuid4().hex
     parts = []
-    for k, v in (("dir_edit", abs_dir), ("label", label or "")):
+    fields = (("dir_edit", abs_dir), ("label", label or "")) if ftp_dir else (("label", label or ""),)
+    for k, v in fields:
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
     parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="torrent_file"; filename="{filename}"\r\n'
                  f'Content-Type: application/x-bittorrent\r\n\r\n'.encode() + data + b"\r\n")
@@ -764,6 +767,9 @@ def send_torrent(filename, data, library=None):
     if sdir and (CFG.get("rutorrent") or {}).get("url") and CFG["seedbox"].get("home"):
         where = add_via_rutorrent(filename, data, safe_remote(sdir), library)
         return True, f"Sent to seedbox → {sdir}"
+    if not CFG["seedbox"].get("watch_dir") and (CFG.get("rutorrent") or {}).get("url"):
+        add_via_rutorrent(filename, data, "", library)  # ruTorrent's own default folder
+        return True, "Sent to seedbox"
     return send_torrent_to_seedbox(filename, data)
 
 
@@ -1782,12 +1788,305 @@ init();
 """
 
 
+# --------------------------------------------------------------------------
+# First-run setup: when there's no config.json yet, serve a setup page on this
+# PC only (127.0.0.1), test each connection, then write config.json and the
+# saved passwords. An existing config.json is never touched by this.
+# --------------------------------------------------------------------------
+
+setup_app = Flask("seedbox_picker_setup")
+
+
+def _setup_cfg(b):
+    """Build a config dict from the setup form (no passwords in it)."""
+    proto = (b.get("protocol") or "ftps").lower()
+    if proto not in ("ftps", "sftp"):
+        abort(400, "Protocol must be FTPS or SFTP")
+    host = (b.get("host") or "").strip()
+    host = host.split("://")[-1].strip("/")
+    if not host or "/" in host or " " in host:
+        abort(400, "Enter the seedbox server name, e.g. yourname.example.com")
+    try:
+        port = int(b.get("port") or (22 if proto == "sftp" else 21))
+    except ValueError:
+        abort(400, "Port must be a number")
+    user = (b.get("username") or "").strip()
+    if not user:
+        abort(400, "Enter your seedbox username")
+    return {"seedbox": {"protocol": proto, "host": host, "port": port, "username": user, "remote_root": "/",
+                        "allow_untrusted_certificate": bool(b.get("untrusted")),
+                        "downloads_dir": "/", "watch_dir": "", "home": (b.get("home") or "").strip() or "/home/user",
+                        "seedbox_base": (b.get("seedbox_base") or "").strip()},
+            "libraries": {}, "rutorrent": {}, "prowlarr": {}}
+
+
+def _setup_connect(b):
+    global CFG, PASSWORD
+    CFG = _setup_cfg(b)
+    PASSWORD = b.get("password") or ""
+    if not PASSWORD:
+        abort(400, "Enter your seedbox password")
+    try:
+        r = connect()
+    except ftplib.error_perm as ex:
+        abort(400, f"The seedbox refused the login ({ex}). Check the username and password.")
+    except Exception as ex:
+        abort(400, f"Couldn't reach {CFG['seedbox']['host']} on port {CFG['seedbox']['port']} ({ex}). "
+                   "Check the server name, port and FTPS/SFTP choice (copy them from FileZilla's Site Manager).")
+    return r
+
+
+@setup_app.get("/")
+def setup_page():
+    return Response(SETUP_PAGE, mimetype="text/html")
+
+
+@setup_app.post("/api/setup/seedbox")
+def setup_seedbox():
+    r = _setup_connect(request.get_json(force=True) or {})
+    try:
+        top = [e for e in r.list("/") if e["dir"] and not e["name"].startswith(".")]
+        folders = [e["path"] for e in top]
+        for e in top[:30]:
+            try:
+                folders += [c["path"] for c in r.list(e["path"]) if c["dir"] and not c["name"].startswith(".")][:40]
+            except Exception:
+                pass
+    finally:
+        r.close()
+    return jsonify(ok=True, folders=sorted(folders, key=str.lower))
+
+
+@setup_app.post("/api/setup/rutorrent")
+def setup_rutorrent():
+    global RUTORRENT_PASSWORD
+    b = request.get_json(force=True) or {}
+    url = (b.get("rt_url") or "").strip().rstrip("/")
+    if not url:
+        return jsonify(ok=True, msg="Skipped")
+    if not url.startswith(("http://", "https://")):
+        abort(400, "The ruTorrent address should start with https://")
+    _setup_connect(b).close()
+    CFG["rutorrent"] = {"url": url, "username": (b.get("rt_user") or "").strip()}
+    RUTORRENT_PASSWORD = b.get("rt_password") or None
+    _TORRENT_CACHE.update(at=0, data=None)
+    torrents, err = rutorrent_list()
+    if err:
+        abort(400, err)
+    return jsonify(ok=True, msg=f"Connected to ruTorrent ✓ ({len(torrents)} torrents)")
+
+
+@setup_app.get("/api/setup/browse")
+def setup_browse():
+    """Folders on this PC, for picking Plex library folders."""
+    path = request.args.get("path") or ""
+    if not path:
+        if IS_WINDOWS:
+            roots = [f"{c}:\\" for c in "CDEFGHIJKLMNOPQRSTUVWXYZ" if os.path.isdir(f"{c}:\\")]
+        else:
+            roots = ["/"]
+        return jsonify(path="", parent=None, folders=roots)
+    if not os.path.isdir(path):
+        abort(400, f"Folder not found: {path}")
+    try:
+        names = sorted((e.name for e in os.scandir(path) if e.is_dir() and not e.name.startswith(("$", "."))),
+                       key=str.lower)
+    except OSError as ex:
+        abort(400, f"Can't open {path}: {ex}")
+    parent = os.path.dirname(path.rstrip("\\/")) if path.rstrip("\\/") not in ("", "/") and not (
+        IS_WINDOWS and len(path.rstrip("\\")) == 2) else ""
+    if parent and IS_WINDOWS and len(parent) == 2:
+        parent += "\\"
+    return jsonify(path=path, parent=parent, folders=[os.path.join(path, n) for n in names])
+
+
+@setup_app.post("/api/setup/save")
+def setup_save():
+    b = request.get_json(force=True) or {}
+    r = _setup_connect(b)
+    try:
+        has_files = any(e["dir"] and e["name"] == "files" for e in r.list("/"))
+    finally:
+        r.close()
+    cfg = CFG
+    cfg["seedbox"]["downloads_dir"] = "/files" if has_files else "/"
+    libs = {}
+    for lib in b.get("libraries") or []:
+        name = (lib.get("name") or "").strip()
+        paths = [p.strip() for p in lib.get("paths") or [] if p.strip()]
+        if not name or not paths:
+            continue
+        for p in paths:
+            if not os.path.isdir(real_path(p)):
+                abort(400, f"{name}: folder not found on this PC: {p}")
+        libs[name] = {"paths": paths, "plex_section_id": ""}
+    if not libs:
+        abort(400, "Add at least one Plex library with a folder.")
+    cfg["libraries"] = libs
+    url = (b.get("rt_url") or "").strip().rstrip("/")
+    cfg["rutorrent"] = {"url": url, "separate_login": bool(url and b.get("rt_password")),
+                        "username": (b.get("rt_user") or "").strip()}
+    purl = (b.get("prowlarr_url") or "").strip().rstrip("/")
+    cfg["prowlarr"] = {"url": purl, "api_key": (b.get("prowlarr_key") or "").strip() if purl else ""}
+    cfg["plex"] = {"url": "http://127.0.0.1:32400", "token": ""}
+    cfg.update(listen_host="0.0.0.0", listen_port=8765, access_pin="",
+               update_source=DEFAULT_UPDATE_SOURCE if b.get("auto_update", True) else "")
+    try:
+        import keyring
+        sd = cfg["seedbox"]
+        keyring.set_password(KEYRING_SERVICE, f"{sd['username']}@{sd['host']}", PASSWORD)
+        if cfg["rutorrent"]["separate_login"]:
+            keyring.set_password(KEYRING_SERVICE, f"{cfg['rutorrent']['username'] or sd['username']}@{url}",
+                                 b["rt_password"])
+    except Exception as ex:
+        abort(500, f"Couldn't save the password in Windows Credential Manager: {ex}")
+    if os.path.exists(CONFIG_PATH):
+        abort(409, "config.json already exists; not overwriting it.")
+    with open(CONFIG_PATH + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(CONFIG_PATH + ".tmp", CONFIG_PATH)
+    print("Setup saved. Starting Seedbox Picker...")
+    threading.Timer(1.0, lambda: os._exit(RESTART_CODE)).start()
+    return jsonify(ok=True)
+
+
+def run_setup():
+    if is_hidden():
+        print("No config.json yet: run start.bat to set things up.")
+        return
+    port = 8765
+    if port_in_use(port):
+        sys.exit(f"Something else is using port {port}. Run stop.bat, then start.bat again.")
+    url = f"http://localhost:{port}/"
+    print("\n=== First-time setup ===")
+    print(f"Your browser should open the setup page. If not, open {url}")
+    print("Keep this window open until setup says it's done.\n")
+    try:
+        import webbrowser
+        threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    except Exception:
+        pass
+    from waitress import serve
+    serve(setup_app, host="127.0.0.1", port=port, threads=4)
+
+
+SETUP_PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>Seedbox Picker setup</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0b0e14;--panel:#131826;--line:#232b3d;--txt:#e8ecf4;--mut:#8b95a9;--seed:#7c5cff;--seed2:#4cc9f0;--plex:#e5a00d;--plex2:#ffcd57;--ok:#3ddc97;--warn:#ff9f43}
+*{box-sizing:border-box}body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-height:100vh;
+background:radial-gradient(1200px 600px at 0% 0%,#1d1640 0%,transparent 60%),radial-gradient(1000px 600px at 100% 0%,#3a2a08 0%,transparent 55%),var(--bg)}
+.w{max-width:780px;margin:0 auto;padding:28px 18px 60px}
+h1{margin:0 0 4px;font-size:26px}h1 .s{background:linear-gradient(90deg,var(--seed),var(--seed2));-webkit-background-clip:text;color:transparent}
+h1 .p{background:linear-gradient(90deg,var(--plex),var(--plex2));-webkit-background-clip:text;color:transparent}
+.sub{color:var(--mut);margin-bottom:20px}
+.st{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:18px 20px;margin:14px 0;opacity:.45;pointer-events:none;transition:.3s}
+.st.on,.st.done{opacity:1;pointer-events:auto}.st.on{border-color:var(--seed);box-shadow:0 0 30px rgba(124,92,255,.15)}
+.st h2{margin:0 0 4px;font-size:18px}.st h2 .n{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:#253047;margin-right:8px;font-size:14px}
+.st.done h2 .n{background:var(--ok);color:#0b0e14}
+.help{color:var(--mut);font-size:13px;margin:0 0 12px}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
+input,select{width:100%;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:#0f131c;color:var(--txt);font-size:14px}
+input:focus{outline:none;border-color:var(--seed)}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:12px}.g3{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px}
+.chk{display:flex;gap:8px;align-items:center;color:var(--txt);font-size:14px;margin-top:12px}.chk input{width:auto}
+button{border:0;border-radius:12px;padding:10px 16px;font-weight:700;cursor:pointer;font-size:14px}
+.go{background:linear-gradient(90deg,var(--seed),var(--seed2));color:#0b0e14;margin-top:14px}
+.go2{background:linear-gradient(90deg,var(--plex),var(--plex2));color:#1a1203}
+.sec{background:#253047;color:var(--txt);font-weight:500}
+.msg{margin-top:10px;font-size:14px}.ok{color:var(--ok)}.bad{color:var(--warn)}
+.lib{background:#1a2030;border-radius:12px;padding:12px;margin:10px 0}
+.lib .top{display:flex;gap:8px;align-items:center}.lib .top input{flex:1}
+.path{display:flex;gap:8px;margin-top:6px;align-items:center;font-family:Consolas,monospace;font-size:13px}
+.path span{flex:1;background:#0f131c;border-radius:8px;padding:7px 10px;word-break:break-all}
+.x{background:none;color:var(--mut);padding:4px 8px}.x:hover{color:var(--warn)}
+.presets button{margin:4px 6px 0 0}
+.modal{position:fixed;inset:0;background:rgba(5,7,12,.8);display:none;align-items:center;justify-content:center}
+.modal.show{display:flex}.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;width:min(620px,94vw);padding:18px}
+.fl{max-height:50vh;overflow:auto;border:1px solid var(--line);border-radius:10px;margin:10px 0}
+.fl div{padding:8px 12px;border-bottom:1px solid #1b2232;cursor:pointer;font-size:14px}.fl div:hover{background:#1a2030}
+.cur{font-family:Consolas,monospace;font-size:13px;color:var(--plex2);word-break:break-all}
+</style></head><body><div class="w">
+<h1><span class="s">☁ Seedbox</span> ➜ <span class="p">🖥 Plex</span> setup</h1>
+<div class="sub">Four quick steps. Your passwords are saved in Windows Credential Manager on this PC, never in a file.</div>
+
+<div class="st on" id="st1"><h2><span class="n">1</span>Your seedbox</h2>
+<p class="help">Copy these from FileZilla's Site Manager, or from your seedbox provider's welcome email (look for "FTP" or "SFTP").</p>
+<div class="g3"><div><label>Server (host)</label><input id="host" placeholder="yourname.example.com"></div>
+<div><label>Type</label><select id="protocol" onchange="pdef()"><option value="ftps">FTPS</option><option value="sftp">SFTP</option></select></div>
+<div><label>Port</label><input id="port" placeholder="21"></div></div>
+<div class="g2"><div><label>Username</label><input id="username" autocomplete="off"></div>
+<div><label>Password</label><input id="password" type="password" autocomplete="new-password"></div></div>
+<div class="chk"><input type="checkbox" id="untrusted"><span>The seedbox uses a self-signed certificate (FileZilla asked me to trust it)</span></div>
+<button class="go" onclick="step1()">Test connection</button><div class="msg" id="m1"></div></div>
+
+<div class="st" id="st2"><h2><span class="n">2</span>ruTorrent (optional, for progress and the Get button)</h2>
+<p class="help">The web address you open to see your torrents. Leave empty to skip.</p>
+<label>ruTorrent address</label><input id="rt_url" placeholder="https://yourname-rutorrent.example.com">
+<div class="chk"><input type="checkbox" id="rt_sep" onchange="$('rtsep').style.display=this.checked?'grid':'none'"><span>ruTorrent uses a different login than the seedbox</span></div>
+<div class="g2" id="rtsep" style="display:none"><div><label>ruTorrent username</label><input id="rt_user" autocomplete="off"></div><div><label>ruTorrent password</label><input id="rt_password" type="password" autocomplete="new-password"></div></div>
+<label>Folder on the seedbox where new downloads should go (optional)</label><input id="seedbox_base" list="sfolders" placeholder="leave empty to use ruTorrent's default"><datalist id="sfolders"></datalist>
+<details style="margin-top:8px"><summary class="help" style="cursor:pointer">Advanced</summary>
+<label>Seedbox home folder (the full server path of the FTP root; /home/user on Seedboxes.cc)</label><input id="home" value="/home/user"></details>
+<button class="go" onclick="step2()">Test and continue</button> <button class="sec" onclick="$('rt_url').value='';step2()">Skip</button><div class="msg" id="m2"></div></div>
+
+<div class="st" id="st3"><h2><span class="n">3</span>Your Plex libraries</h2>
+<p class="help">Add each Plex library and the folder(s) on this PC where its files live. Files are only ever copied into these folders.</p>
+<div class="presets"><button class="sec" onclick="addLib('Movies')">+ Movies</button><button class="sec" onclick="addLib('TV Shows')">+ TV Shows</button><button class="sec" onclick="addLib('Anime')">+ Anime</button><button class="sec" onclick="addLib('Music')">+ Music</button><button class="sec" onclick="addLib('AudioBooks')">+ AudioBooks</button><button class="sec" onclick="addLib('')">+ Other</button></div>
+<div id="libs"></div>
+<button class="go" onclick="step3()">Continue</button><div class="msg" id="m3"></div></div>
+
+<div class="st" id="st4"><h2><span class="n">4</span>Tracker search (optional)</h2>
+<p class="help">If you use <b>Prowlarr</b> (free, from prowlarr.com) to search your trackers, enter its address and API key (Prowlarr → Settings → General). You can also do this later in ⚙ Settings.</p>
+<div class="g2"><div><label>Prowlarr address</label><input id="prowlarr_url" placeholder="http://192.168.1.20:9696"></div><div><label>Prowlarr API key</label><input id="prowlarr_key" type="password" autocomplete="off"></div></div>
+<div class="chk"><input type="checkbox" id="auto_update" checked><span>Get automatic updates from the Seedbox Picker project on GitHub</span></div>
+<button class="go go2" onclick="save()">✨ Finish setup</button><div class="msg" id="m4"></div></div>
+</div>
+<div class="modal" id="pick"><div class="card"><b>Choose a folder on this PC</b><div class="cur" id="cur"></div><div class="fl" id="fl"></div>
+<div style="display:flex;gap:8px;justify-content:flex-end"><button class="sec" onclick="$('pick').classList.remove('show')">Cancel</button><button class="go2" id="usebtn" onclick="useFolder()">Use this folder</button></div></div></div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let libs=[],pickFor=null,curPath="";
+function pdef(){if(!$("port").value||$("port").value=="21"||$("port").value=="22")$("port").value=$("protocol").value=="sftp"?"22":"21"}
+function body(){const o={};for(const k of["host","protocol","port","username","password","rt_url","rt_user","rt_password","seedbox_base","home","prowlarr_url","prowlarr_key"])o[k]=$(k).value;
+ o.untrusted=$("untrusted").checked;o.auto_update=$("auto_update").checked;if(!$("rt_sep").checked){o.rt_user="";o.rt_password=""}o.libraries=libs;return o}
+async function post(url){const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body())});
+ const t=await r.text();let d;try{d=JSON.parse(t)}catch(e){const m=t.match(/<p>([\s\S]*?)<\/p>/);throw new Error(m?m[1].replace(/&#39;/g,"'").replace(/&quot;/g,'"').replace(/&amp;/g,"&"):t)}
+ if(!r.ok)throw new Error(d.error||t);return d}
+function stepOn(n){for(let i=1;i<=4;i++){const e=$("st"+i);e.classList.toggle("on",i==n);if(i<n)e.classList.add("done")}$("st"+n).scrollIntoView({behavior:"smooth",block:"center"})}
+async function step1(){$("m1").innerHTML="Connecting...";try{const d=await post("/api/setup/seedbox");
+ $("sfolders").innerHTML=d.folders.map(f=>`<option value="${esc(f)}">`).join("");$("m1").innerHTML='<span class="ok">Connected ✓</span>';stepOn(2)}
+ catch(e){$("m1").innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
+async function step2(){$("m2").innerHTML="Checking...";try{const d=await post("/api/setup/rutorrent");$("m2").innerHTML=`<span class="ok">${esc(d.msg)}</span>`;if(!libs.length){addLib("Movies");addLib("TV Shows")}stepOn(3)}
+ catch(e){$("m2").innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
+function addLib(name){libs.push({name,paths:[]});renderLibs()}
+function renderLibs(){$("libs").innerHTML=libs.map((l,i)=>`<div class="lib"><div class="top"><input value="${esc(l.name)}" placeholder="Library name" oninput="libs[${i}].name=this.value"><button class="x" onclick="libs.splice(${i},1);renderLibs()" title="Remove">✕</button></div>
+ ${l.paths.map((p,j)=>`<div class="path"><span>💾 ${esc(p)}</span><button class="x" onclick="libs[${i}].paths.splice(${j},1);renderLibs()">✕</button></div>`).join("")}
+ <button class="sec" style="margin-top:8px" onclick="browse(${i})">📁 Add folder</button></div>`).join("")}
+async function browse(i,path){pickFor=i;$("pick").classList.add("show");await nav(path||"")}
+async function nav(path){const r=await fetch("/api/setup/browse?"+new URLSearchParams({path}));if(!r.ok){alert("Can't open that folder");return}const d=await r.json();curPath=d.path;
+ $("cur").textContent=d.path||"Pick a drive";$("usebtn").disabled=!d.path;
+ $("fl").innerHTML=(d.path?`<div onclick='nav(${JSON.stringify(d.parent||"")})'>⬆ Up</div>`:"")+d.folders.map(f=>`<div onclick='nav(${esc(JSON.stringify(f))})'>📁 ${esc(f)}</div>`).join("")}
+function useFolder(){if(!curPath)return;libs[pickFor].paths.push(curPath);$("pick").classList.remove("show");renderLibs()}
+function step3(){const ok=libs.filter(l=>l.name.trim()&&l.paths.length);if(!ok.length){$("m3").innerHTML='<span class="bad">Add at least one library with a folder.</span>';return}$("m3").innerHTML="";stepOn(4)}
+async function save(){$("m4").innerHTML="Saving...";try{await post("/api/setup/save");
+ $("m4").innerHTML='<span class="ok">All set! Starting Seedbox Picker... (about 20 seconds)</span>';
+ setTimeout(()=>{const t=setInterval(async()=>{try{const r=await fetch("/api/config",{cache:"no-store"});if(r.ok){clearInterval(t);location.href="/"}}catch(e){}},2000)},4000)}
+ catch(e){$("m4").innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
+pdef();
+</script></body></html>"""
+
+
+
 def main():
     global CFG, PASSWORD
     if is_hidden():
         log = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
         print(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} starting in background ====")
+    if not os.path.exists(CONFIG_PATH):
+        return run_setup()
     CFG = load_config()
     if is_hidden():  # after a self-restart the old copy may still be letting go of the port
         for _ in range(20):
