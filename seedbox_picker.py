@@ -2080,6 +2080,26 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 #now.live::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
  background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.06) 50%,transparent 70%);background-size:250% 100%;animation:sweep 2.4s linear infinite}
 @keyframes sweep{from{background-position:150% 0}to{background-position:-100% 0}}
+#now{border:2px solid transparent;border-top:0}
+#now.live{background:linear-gradient(100deg,rgba(20,16,44,.92),rgba(10,30,44,.92),rgba(20,16,44,.92)) padding-box,
+ linear-gradient(90deg,var(--seed),var(--seed2),var(--plex2),var(--plex),var(--seed)) border-box;
+ background-size:200% 100%,300% 100%;animation:livebord 3s linear infinite,nowwash 6s ease-in-out infinite,liveglow 2s ease-in-out infinite}
+#now.live.cp{background:linear-gradient(100deg,rgba(44,30,8,.92),rgba(30,18,44,.92),rgba(44,30,8,.92)) padding-box,
+ linear-gradient(90deg,var(--plex),var(--plex2),var(--seed2),var(--seed),var(--plex)) border-box;
+ background-size:200% 100%,300% 100%;animation:livebord 1.6s linear infinite,nowwash 4s ease-in-out infinite,liveglowp 2s ease-in-out infinite}
+@keyframes nowwash{0%,100%{background-position:0 0,0 0}50%{background-position:100% 0,150% 0}}
+#now.live::before{background:linear-gradient(100deg,transparent 25%,rgba(76,201,240,.10) 42%,rgba(255,255,255,.12) 50%,rgba(124,92,255,.10) 58%,transparent 75%);background-size:250% 100%}
+#now.live.cp::before{background:linear-gradient(100deg,transparent 25%,rgba(229,160,13,.12) 42%,rgba(255,240,200,.14) 50%,rgba(255,205,87,.12) 58%,transparent 75%);background-size:250% 100%}
+#now.live #nowmini{background:linear-gradient(90deg,var(--seed2),#a78bfa,var(--seed2));background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:textflow 2s linear infinite}
+#now.live.cp #nowmini{background-image:linear-gradient(90deg,var(--plex2),#fff1c2,var(--plex),var(--plex2))}
+#now.live #nowmini .nm{-webkit-text-fill-color:var(--mut);color:var(--mut)}
+@keyframes textflow{to{background-position:-200% 0}}
+#now.live #nowmini .dot{width:10px;height:10px;background:radial-gradient(circle,#fff 0,var(--seed2) 45%,var(--seed) 100%);box-shadow:0 0 12px var(--seed2),0 0 22px var(--seed);animation:dotpulse 1s ease-in-out infinite}
+#now.live.cp #nowmini .dot{background:radial-gradient(circle,#fff 0,var(--plex2) 45%,var(--plex) 100%);box-shadow:0 0 12px var(--plex2),0 0 22px var(--plex)}
+@keyframes dotpulse{50%{transform:scale(1.5);opacity:.75}}
+#now.live #nowline{height:4px}
+#now.live #nowline>div{background-image:linear-gradient(90deg,var(--seed),var(--seed2),#a78bfa,var(--seed2),var(--seed));box-shadow:0 0 10px var(--seed2)}
+#now.live.cp #nowline>div{background-image:linear-gradient(90deg,var(--plex),var(--plex2),#fff1c2,var(--plex2),var(--plex));box-shadow:0 0 10px var(--plex2)}
 @media (max-width:640px){#nowbody{max-height:34vh}}
 #now .nh{display:flex;align-items:center;gap:10px;margin-bottom:8px}
 #now .nh h2{margin:0;font-size:16px}
