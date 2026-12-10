@@ -33,6 +33,8 @@ if not exist .venv (
 )
 :run
 .venv\Scripts\python -m pip install --quiet --disable-pip-version-check -r requirements.txt
+REM YouTube changes often, so keep the downloader current
+.venv\Scripts\python -m pip install --quiet --disable-pip-version-check --upgrade "yt-dlp[default]"
 .venv\Scripts\python seedbox_picker.py %*
 if %errorlevel%==3 (
   echo.

@@ -455,6 +455,7 @@ def api_config():
         libraries=[{"name": n, "folders": [folder_info(p) for p in lib["paths"]]}
                    for n, lib in CFG["libraries"].items()],
         pin_required=bool(CFG.get("access_pin")),
+        has_seedbox=bool(CFG["seedbox"].get("host")),
     )
 
 
@@ -1636,7 +1637,7 @@ def auto_copy_loop():
 # (e.g. a shared folder like \\MAINPC\seedbox-picker).
 # --------------------------------------------------------------------------
 
-UPDATE_FILES = ["seedbox_picker.py", "requirements.txt", "README.md", "config.example.json", "VERSION",
+UPDATE_FILES = ["seedbox_picker.py", "webget.py", "requirements.txt", "README.md", "config.example.json", "VERSION",
                 "update.bat", "stop.bat"]
 VERSION_PATH = os.path.join(APP_DIR, "VERSION")
 RESTART_CODE = 3
@@ -1932,6 +1933,8 @@ def api_settings_set():
 
 @app.get("/")
 def index():
+    if not CFG["seedbox"].get("host"):
+        return Response(status=302, headers={"Location": "/get"})
     return Response(PAGE, mimetype="text/html")
 
 
@@ -2258,7 +2261,7 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 .card .acts{display:flex;justify-content:flex-end;gap:10px;margin-top:14px}
 .go2{background:linear-gradient(90deg,var(--plex),var(--plex2));color:#1a1203;font-weight:700}
 </style></head><body>
-<div class="top"><button class="btn" style="position:absolute;right:18px;top:16px" onclick="openSettings()">⚙ Settings</button><h1><span class="s">☁ Seedbox</span> &nbsp;➜&nbsp; <span class="p">🖥 Plex PC</span></h1></div>
+<div class="top"><a class="btn" style="position:absolute;left:18px;top:16px;text-decoration:none" href="/get">⬇ Get videos</a><button class="btn" style="position:absolute;right:18px;top:16px" onclick="openSettings()">⚙ Settings</button><h1><span class="s">☁ Seedbox</span> &nbsp;➜&nbsp; <span class="p">🖥 Plex PC</span></h1></div>
 <div class="sub">Pick on the left · choose where it goes on the right · hit the button in the middle. Nothing is ever deleted or overwritten.</div>
 <section id="now" data-col="now"><div class="nh" onclick="toggleCol('now')"><button class="tog" title="Collapse / expand">▾</button><h2><span class="bolt">⚡</span> Now</h2><span class="muted" id="nowsum">Your latest grabs and copies, from seedbox to Plex</span><span id="nowmini"></span></div><div id="nowline"><div></div></div>
  <div id="nowbody"><div id="nowcards"></div><details id="findrawer" ontoggle="localStorage.finOpen=this.open?1:''"><summary id="finsum"></summary><div id="fincards"></div></details></div></section>
@@ -2850,14 +2853,19 @@ def setup_browse():
 
 @setup_app.post("/api/setup/save")
 def setup_save():
+    global CFG
     b = request.get_json(force=True) or {}
-    r = _setup_connect(b)
-    try:
-        has_files = any(e["dir"] and e["name"] == "files" for e in r.list("/"))
-    finally:
-        r.close()
+    no_seedbox = bool(b.get("no_seedbox"))
+    if no_seedbox:
+        CFG = {"seedbox": {"host": "", "username": ""}, "libraries": {}}
+    else:
+        r = _setup_connect(b)
+        try:
+            has_files = any(e["dir"] and e["name"] == "files" for e in r.list("/"))
+        finally:
+            r.close()
+        CFG["seedbox"]["downloads_dir"] = "/files" if has_files else "/"
     cfg = CFG
-    cfg["seedbox"]["downloads_dir"] = "/files" if has_files else "/"
     libs = {}
     for lib in b.get("libraries") or []:
         name = (lib.get("name") or "").strip()
@@ -2880,9 +2888,11 @@ def setup_save():
     cfg.update(listen_host="0.0.0.0", listen_port=8765, access_pin="",
                update_source=DEFAULT_UPDATE_SOURCE if b.get("auto_update", True) else "")
     try:
-        import keyring
+        if not no_seedbox:
+            import keyring
         sd = cfg["seedbox"]
-        keyring.set_password(KEYRING_SERVICE, f"{sd['username']}@{sd['host']}", PASSWORD)
+        if not no_seedbox:
+            keyring.set_password(KEYRING_SERVICE, f"{sd['username']}@{sd['host']}", PASSWORD)
         if cfg["rutorrent"]["separate_login"]:
             keyring.set_password(KEYRING_SERVICE, f"{cfg['rutorrent']['username'] or sd['username']}@{url}",
                                  b["rt_password"])
@@ -2966,7 +2976,7 @@ button{border:0;border-radius:12px;padding:10px 16px;font-weight:700;cursor:poin
 <div class="g2"><div><label>Username</label><input id="username" autocomplete="off"></div>
 <div><label>Password</label><input id="password" type="password" autocomplete="new-password"></div></div>
 <div class="chk"><input type="checkbox" id="untrusted"><span>The seedbox uses a self-signed certificate (FileZilla asked me to trust it)</span></div>
-<button class="go" onclick="step1()">Test connection</button><div class="msg" id="m1"></div></div>
+<button class="go" onclick="step1()">Test connection</button> <button class="sec" onclick="skipSeedbox()">I don't have a seedbox</button><div class="msg" id="m1"></div></div>
 
 <div class="st" id="st2"><h2><span class="n">2</span>ruTorrent (optional, for progress and the Get button)</h2>
 <p class="help">The web address you open to see your torrents. Leave empty to skip.</p>
@@ -2984,9 +2994,11 @@ button{border:0;border-radius:12px;padding:10px 16px;font-weight:700;cursor:poin
 <div id="libs"></div>
 <button class="go" onclick="step3()">Continue</button><div class="msg" id="m3"></div></div>
 
-<div class="st" id="st4"><h2><span class="n">4</span>Tracker search (optional)</h2>
+<div class="st" id="st4"><h2><span class="n">4</span>Finish</h2>
+<div id="prow">
 <p class="help">If you use <b>Prowlarr</b> (free, from prowlarr.com) to search your trackers, enter its address and API key (Prowlarr → Settings → General). You can also do this later in ⚙ Settings.</p>
 <div class="g2"><div><label>Prowlarr address</label><input id="prowlarr_url" placeholder="http://192.168.1.20:9696"></div><div><label>Prowlarr API key</label><input id="prowlarr_key" type="password" autocomplete="off"></div></div>
+</div>
 <div class="chk"><input type="checkbox" id="auto_update" checked><span>Get automatic updates from the Plex Library Builder project on GitHub</span></div>
 <button class="go go2" onclick="save()">✨ Finish setup</button><div class="msg" id="m4"></div></div>
 </div>
@@ -2995,10 +3007,11 @@ button{border:0;border-radius:12px;padding:10px 16px;font-weight:700;cursor:poin
 <script>
 const $=id=>document.getElementById(id);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let libs=[],pickFor=null,curPath="";
+let libs=[],pickFor=null,curPath="",noSeedbox=false;
+function skipSeedbox(){noSeedbox=true;$("prow").style.display="none";if(!libs.length){addLib("Movies");addLib("TV Shows")}stepOn(3)}
 function pdef(){if(!$("port").value||$("port").value=="21"||$("port").value=="22")$("port").value=$("protocol").value=="sftp"?"22":"21"}
 function body(){const o={};for(const k of["host","protocol","port","username","password","rt_url","rt_user","rt_password","seedbox_base","home","prowlarr_url","prowlarr_key"])o[k]=$(k).value;
- o.untrusted=$("untrusted").checked;o.auto_update=$("auto_update").checked;if(!$("rt_sep").checked){o.rt_user="";o.rt_password=""}o.libraries=libs;return o}
+ o.untrusted=$("untrusted").checked;o.auto_update=$("auto_update").checked;if(!$("rt_sep").checked){o.rt_user="";o.rt_password=""}o.libraries=libs;o.no_seedbox=noSeedbox;return o}
 async function post(url){const r=await fetch(url,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body())});
  const t=await r.text();let d;try{d=JSON.parse(t)}catch(e){const m=t.match(/<p>([\s\S]*?)<\/p>/);throw new Error(m?m[1].replace(/&#39;/g,"'").replace(/&quot;/g,'"').replace(/&amp;/g,"&"):t)}
  if(!r.ok)throw new Error(d.error||t);return d}
@@ -3027,27 +3040,9 @@ pdef();
 
 
 
-def main():
-    global CFG, PASSWORD
-    if is_hidden():
-        log = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
-        sys.stdout = sys.stderr = log
-        print(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} starting in background ====")
-    if not os.path.exists(CONFIG_PATH):
-        return run_setup()
-    CFG = load_config()
-    if is_hidden():  # after a self-restart the old copy may still be letting go of the port
-        for _ in range(20):
-            if not port_in_use(CFG["listen_port"]):
-                break
-            time.sleep(1)
-    if port_in_use(CFG["listen_port"]):
-        print(f"Plex Library Builder is already running. Open http://localhost:{CFG['listen_port']}")
-        if not is_hidden() and "--console" not in sys.argv:
-            print("(To restart it, run stop.bat first.)")
-        return
-    print(f"Plex Library Builder version {current_version()}")
-    startup_update()
+def start_seedbox():
+    """Log in to the seedbox and start the auto-copy watcher."""
+    global PASSWORD, RUTORRENT_PASSWORD
     PASSWORD = get_password(CFG, reset="--reset-password" in sys.argv)
     print("Testing seedbox connection...")
     try:
@@ -3070,7 +3065,6 @@ def main():
         print(f"Couldn't match seedbox download folders ({ex}); set them in Settings.")
     rt = CFG.get("rutorrent") or {}
     if rt.get("url"):
-        global RUTORRENT_PASSWORD
         if rt.get("separate_login"):
             acct = f"{rt.get('username') or CFG['seedbox']['username']}@{rt['url']}"
             RUTORRENT_PASSWORD = get_password(CFG, reset="--reset-password" in sys.argv, account=acct, label="ruTorrent")
@@ -3097,6 +3091,31 @@ def main():
             save_auto(list(allitems.values()))
     if pending:
         print(f"{len(pending)} grabbed download(s) waiting to auto-copy.")
+
+
+def main():
+    global CFG
+    if is_hidden():
+        log = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stderr = log
+        print(f"\n==== {time.strftime('%Y-%m-%d %H:%M:%S')} starting in background ====")
+    if not os.path.exists(CONFIG_PATH):
+        return run_setup()
+    CFG = load_config()
+    if is_hidden():  # after a self-restart the old copy may still be letting go of the port
+        for _ in range(20):
+            if not port_in_use(CFG["listen_port"]):
+                break
+            time.sleep(1)
+    if port_in_use(CFG["listen_port"]):
+        print(f"Plex Library Builder is already running. Open http://localhost:{CFG['listen_port']}")
+        if not is_hidden() and "--console" not in sys.argv:
+            print("(To restart it, run stop.bat first.)")
+        return
+    print(f"Plex Library Builder version {current_version()}")
+    startup_update()
+    if CFG["seedbox"].get("host"):
+        start_seedbox()
     port = CFG["listen_port"]
     if IS_WINDOWS and not is_hidden() and "--console" not in sys.argv:
         try:
@@ -3116,6 +3135,13 @@ def main():
     from waitress import serve  # production-grade server that works well on Windows
 
     serve(app, host=CFG["listen_host"], port=port, threads=8)
+
+
+try:
+    import webget  # Get videos page (Internet Archive and YouTube)
+    webget.register(sys.modules[__name__])
+except ImportError as ex:
+    print(f"Get videos page unavailable: {ex}")
 
 
 if __name__ == "__main__":

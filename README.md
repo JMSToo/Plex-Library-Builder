@@ -1,5 +1,11 @@
 # Plex Library Builder
 
+**No seedbox?** Click *I don't have a seedbox* during setup. The app then opens **Get videos**,
+where you can search Internet Archive or YouTube (or paste a link,
+including a page with video files), save into a Plex folder and
+have Plex rescan. Download only public domain or openly licensed videos, your own uploads, or
+videos the owner allows; YouTube's terms generally prohibit downloading without permission.
+
 Pick finished downloads on your seedbox from a web page and copy **only those**
 into your Plex library. No syncing, nothing copied that you didn't choose.
 It runs quietly on your Plex PC, and you use it from any browser at home.

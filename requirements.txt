@@ -4,3 +4,6 @@ keyring
 paramiko
 truststore
 certifi
+yt-dlp[default]
+imageio-ffmpeg
+deno
