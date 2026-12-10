@@ -1,7 +1,6 @@
 flask
 waitress
 keyring
-paramiko
 truststore
 certifi
 yt-dlp[default]

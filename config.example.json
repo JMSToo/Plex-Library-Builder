@@ -1,19 +1,4 @@
 {
-  "seedbox": {
-    "protocol": "ftps",
-    "host": "YOURNAME.cloud.seedboxes.cc",
-    "port": 9979,
-    "username": "YOURNAME",
-    "remote_root": "/",
-    "allow_untrusted_certificate": false,
-    "downloads_dir": "/files",
-    "watch_dir": "/torrents_blackhole"
-  },
-  "rutorrent": {
-    "url": "https://YOURNAME-rutorrent.cloud.seedboxes.cc",
-    "separate_login": false,
-    "username": ""
-  },
   "libraries": {
     "Movies": {
       "paths": [
@@ -27,6 +12,10 @@
       ],
       "plex_section_id": ""
     }
+  },
+  "qbittorrent": {
+    "url": "http://127.0.0.1:8080",
+    "username": ""
   },
   "plex": {
     "url": "http://127.0.0.1:32400",
