@@ -1998,7 +1998,10 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 .sorthead span{cursor:pointer;user-select:none}.sorthead span:hover{color:var(--txt)}
 .sorthead span.on{color:var(--seed2);font-weight:600}
 .sorthead .r{text-align:right}
-#now{margin:0 18px 16px;display:none}
+#now{margin:0 18px 16px;display:none;position:sticky;top:0;z-index:7;padding:8px 10px 10px;border-radius:0 0 16px 16px;
+ background:rgba(11,14,20,.88);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 10px 30px rgba(0,0,0,.35)}
+#nowbody{max-height:42vh;overflow:auto}
+@media (max-width:640px){#nowbody{max-height:34vh}}
 #now .nh{display:flex;align-items:center;gap:10px;margin-bottom:8px}
 #now .nh h2{margin:0;font-size:16px}
 #nowcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:10px}
@@ -2259,7 +2262,7 @@ async function grab(i){
  const subfolder=subPath();
  const where=folder+(subfolder?"\\"+subfolder.replace(/\//g,"\\"):"");
  if(!confirm(`Get "${r.title}" (${fmt(r.size)})?\n\n1. Sends it to the seedbox to download\n2. When finished, copies it automatically to the Plex PC:\n   ${lib.name} → ${where}\n\nChange the library/drive on the right first if that's not where it should go.`))return;
- const b=$("get"+i);b.disabled=true;b.textContent="...";
+ const b=$("get"+i);b.disabled=true;b.textContent="...";$("mid").classList.add("dl");$("hubmsg").innerHTML="<b>⬇ Sending to the seedbox...</b>";
  try{const d=await api("/api/grab",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({url:r.url,title:r.title,library:lib.name,folder,subfolder})});
   b.textContent="✓";setTimeout(torrents,2000);autos();window.scrollTo({top:0,behavior:"smooth"});
  }catch(e){b.disabled=false;b.textContent="Get";alert(e.message)}
@@ -2267,7 +2270,7 @@ async function grab(i){
 let lastJobs=[],lastAutos=[];
 async function autos(){
  let d;try{d=await api("/api/auto")}catch(e){return}
- lastAutos=d.items;renderNow();
+ lastAutos=d.items;renderNow();hub();
 }
 function stepHtml(cls,ic,label,pct,mini){return `<div class="step ${cls}"><span class="ic">${ic}</span>${label}${mini?`<div class="mini"><div style="width:${pct||0}%"></div></div>`:""}</div>`}
 function renderNow(){
@@ -2448,10 +2451,16 @@ async function torrents(){
 function hub(){
  const run=lastJobs.filter(j=>j.status=="running"||j.status=="queued");
  const dl=[...tors.values()].filter(t=>!t.complete&&t.active);
- const m=$("mid");m.classList.toggle("cp",run.length>0);m.classList.toggle("dl",!run.length&&dl.length>0);m.classList.toggle("flowing",run.length>0);
+ // grabs: from the moment Get is clicked until the copy to Plex is done
+ const g=lastAutos.filter(a=>a.status=="downloading"||a.status=="copying");
+ const gReady=g.filter(a=>a.status=="downloading"&&a.pct>=100),gWait=g.filter(a=>a.status=="downloading"&&(a.pct==null||a.pct<100));
+ const cpOn=run.length>0||gReady.length>0,dlOn=!cpOn&&(dl.length>0||gWait.length>0);
+ const m=$("mid");m.classList.toggle("cp",cpOn);m.classList.toggle("dl",dlOn);m.classList.toggle("flowing",cpOn);
  let h="";
  if(run.length){const tot=run.reduce((a,j)=>a+(j.bytes_total||0),0),done=run.reduce((a,j)=>a+(j.bytes_done||0),0),pct=tot?Math.round(100*done/tot):0;
   const cur=run.find(j=>j.current);h=`<b>🚚 Copying to Plex ${pct}%</b>${cur?esc(cur.current).slice(0,40):""}<div class="bar"><div style="width:${pct}%"></div></div>`}
+ else if(gReady.length){h=`<b>📦 Downloaded!</b>Getting the copy to Plex ready...`}
+ else if(!dl.length&&gWait.length){const a=gWait[0];h=`<b>⬇ ${a.pct!=null?"Seedbox downloading "+a.pct+"%":"Sending to the seedbox..."}</b>${esc(a.name).slice(0,40)}<div class="bar"><div style="width:${a.pct||0}%"></div></div>`}
  else if(dl.length){const rate=dl.reduce((a,t)=>a+(t.down_rate||0),0),sz=dl.reduce((a,t)=>a+t.size,0),dn=dl.reduce((a,t)=>a+t.size*t.pct/100,0),pct=sz?Math.round(100*dn/sz):0;
   h=`<b>⬇ Seedbox downloading ${pct}%</b>${dl.length} item${dl.length>1?"s":""}${rate?" · "+fmt(rate)+"/s":""}<div class="bar"><div style="width:${pct}%"></div></div>`}
  $("hubmsg").innerHTML=h;
