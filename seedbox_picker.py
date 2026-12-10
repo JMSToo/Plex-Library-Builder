@@ -1,5 +1,5 @@
 """
-Seedbox Picker
+Plex Library Builder
 --------------
 A small web app that runs on the Plex PC. Open it from any browser on your home
 network, browse your seedbox over FTPS (or SFTP), tick the files or folders you want, pick
@@ -956,7 +956,7 @@ def favicon():
 
 @app.get("/manifest.json")
 def manifest():
-    return jsonify(name="Seedbox Picker", short_name="Seedbox", start_url="/", display="standalone",
+    return jsonify(name="Plex Library Builder", short_name="Plex Builder", start_url="/", display="standalone",
                    background_color="#0b0e14", theme_color="#0b0e14",
                    icons=[{"src": "/icon.png", "sizes": "192x192", "type": "image/png"},
                           {"src": "/icon.svg", "sizes": "any", "type": "image/svg+xml"}])
@@ -1793,7 +1793,7 @@ def pythonw_path():
 
 def startup_vbs_path():
     return os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs\Startup",
-                        "Seedbox Picker.vbs")
+                        "Plex Library Builder.vbs")
 
 
 def install_autostart():
@@ -1802,6 +1802,10 @@ def install_autostart():
            f'sh.CurrentDirectory = "{APP_DIR}"\r\n'
            f'sh.Run """{pythonw_path()}"" ""{os.path.join(APP_DIR, "seedbox_picker.py")}"" --background", 0, False\r\n')
     path = startup_vbs_path()
+    # remove the startup entry left over from the old app name
+    old_path = os.path.join(os.path.dirname(path), "Seedbox Picker.vbs")
+    if os.path.exists(old_path):
+        os.remove(old_path)
     old = open(path, encoding="utf-8").read() if os.path.exists(path) else None
     if old != vbs:
         with open(path, "w", encoding="utf-8") as f:
@@ -1935,8 +1939,8 @@ PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0b0e14"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Seedbox"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icon.png">
-<title>Seedbox → Plex</title>
+<meta name="apple-mobile-web-app-title" content="Plex Builder"><link rel="manifest" href="/manifest.json"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/icon.png">
+<title>Plex Library Builder</title>
 <style>
 :root{--bg:#0b0e14;--panel:#121722;--panel2:#171d2b;--line:#232b3d;--txt:#e8ecf4;--mut:#8b95a8;
  --seed:#7c5cff;--seed2:#4cc9f0;--plex:#e5a00d;--plex2:#ffcd57;--ok:#3ddc97;--warn:#ff9f43}
@@ -2889,7 +2893,7 @@ def setup_save():
     with open(CONFIG_PATH + ".tmp", "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
     os.replace(CONFIG_PATH + ".tmp", CONFIG_PATH)
-    print("Setup saved. Starting Seedbox Picker...")
+    print("Setup saved. Starting Plex Library Builder...")
     threading.Timer(1.0, lambda: os._exit(RESTART_CODE)).start()
     return jsonify(ok=True)
 
@@ -2914,7 +2918,7 @@ def run_setup():
     serve(setup_app, host="127.0.0.1", port=port, threads=4)
 
 
-SETUP_PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>Seedbox Picker setup</title><link rel="icon" href="/icon.svg" type="image/svg+xml">
+SETUP_PAGE = r"""<!doctype html><html><head><meta charset="utf-8"><title>Plex Library Builder setup</title><link rel="icon" href="/icon.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 :root{--bg:#0b0e14;--panel:#131826;--line:#232b3d;--txt:#e8ecf4;--mut:#8b95a9;--seed:#7c5cff;--seed2:#4cc9f0;--plex:#e5a00d;--plex2:#ffcd57;--ok:#3ddc97;--warn:#ff9f43}
@@ -2983,7 +2987,7 @@ button{border:0;border-radius:12px;padding:10px 16px;font-weight:700;cursor:poin
 <div class="st" id="st4"><h2><span class="n">4</span>Tracker search (optional)</h2>
 <p class="help">If you use <b>Prowlarr</b> (free, from prowlarr.com) to search your trackers, enter its address and API key (Prowlarr → Settings → General). You can also do this later in ⚙ Settings.</p>
 <div class="g2"><div><label>Prowlarr address</label><input id="prowlarr_url" placeholder="http://192.168.1.20:9696"></div><div><label>Prowlarr API key</label><input id="prowlarr_key" type="password" autocomplete="off"></div></div>
-<div class="chk"><input type="checkbox" id="auto_update" checked><span>Get automatic updates from the Seedbox Picker project on GitHub</span></div>
+<div class="chk"><input type="checkbox" id="auto_update" checked><span>Get automatic updates from the Plex Library Builder project on GitHub</span></div>
 <button class="go go2" onclick="save()">✨ Finish setup</button><div class="msg" id="m4"></div></div>
 </div>
 <div class="modal" id="pick"><div class="card"><b>Choose a folder on this PC</b><div class="cur" id="cur"></div><div class="fl" id="fl"></div>
@@ -3015,7 +3019,7 @@ async function nav(path){const r=await fetch("/api/setup/browse?"+new URLSearchP
 function useFolder(){if(!curPath)return;libs[pickFor].paths.push(curPath);$("pick").classList.remove("show");renderLibs()}
 function step3(){const ok=libs.filter(l=>l.name.trim()&&l.paths.length);if(!ok.length){$("m3").innerHTML='<span class="bad">Add at least one library with a folder.</span>';return}$("m3").innerHTML="";stepOn(4)}
 async function save(){$("m4").innerHTML="Saving...";try{await post("/api/setup/save");
- $("m4").innerHTML='<span class="ok">All set! Starting Seedbox Picker... (about 20 seconds)</span>';
+ $("m4").innerHTML='<span class="ok">All set! Starting Plex Library Builder... (about 20 seconds)</span>';
  setTimeout(()=>{const t=setInterval(async()=>{try{const r=await fetch("/api/config",{cache:"no-store"});if(r.ok){clearInterval(t);location.href="/"}}catch(e){}},2000)},4000)}
  catch(e){$("m4").innerHTML=`<span class="bad">${esc(e.message)}</span>`}}
 pdef();
@@ -3038,11 +3042,11 @@ def main():
                 break
             time.sleep(1)
     if port_in_use(CFG["listen_port"]):
-        print(f"Seedbox Picker is already running. Open http://localhost:{CFG['listen_port']}")
+        print(f"Plex Library Builder is already running. Open http://localhost:{CFG['listen_port']}")
         if not is_hidden() and "--console" not in sys.argv:
             print("(To restart it, run stop.bat first.)")
         return
-    print(f"Seedbox Picker version {current_version()}")
+    print(f"Plex Library Builder version {current_version()}")
     startup_update()
     PASSWORD = get_password(CFG, reset="--reset-password" in sys.argv)
     print("Testing seedbox connection...")
@@ -3098,7 +3102,7 @@ def main():
         try:
             path = install_autostart()
             launch_background()
-            print("\n✓ Seedbox Picker is now running in the background, and will start by itself with Windows.")
+            print("\n✓ Plex Library Builder is now running in the background, and will start by itself with Windows.")
             print(f"  Open http://localhost:{port} here, or http://<this-PC's-IP>:{port} from your other PC.")
             print("  You can close this window. To stop it, run stop.bat. Log: app.log")
             return

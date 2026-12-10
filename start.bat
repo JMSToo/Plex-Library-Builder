@@ -1,15 +1,15 @@
 @echo off
-REM Seedbox Picker - double-click to start. The first run installs what it needs
+REM Plex Library Builder - double-click to start. The first run installs what it needs
 REM and opens a setup page in your browser.
 cd /d "%~dp0"
-title Seedbox Picker
+title Plex Library Builder
 
 set "PY="
 where py >nul 2>nul && set "PY=py -3"
 if not defined PY if exist "%LOCALAPPDATA%\Programs\Python\Launcher\py.exe" set "PY="%LOCALAPPDATA%\Programs\Python\Launcher\py.exe" -3"
 if not defined PY where python >nul 2>nul && python -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>nul && set "PY=python"
 if not defined PY (
-  echo Seedbox Picker needs Python 3, which isn't installed on this PC yet.
+  echo Plex Library Builder needs Python 3, which isn't installed on this PC yet.
   choice /m "Install Python now (free, from python.org via Windows Package Manager)"
   if errorlevel 2 (
     echo Get it from https://www.python.org/downloads/ and tick "Add python.exe to PATH", then run start.bat again.

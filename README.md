@@ -1,4 +1,4 @@
-# Seedbox Picker
+# Plex Library Builder
 
 Pick finished downloads on your seedbox from a web page and copy **only those**
 into your Plex library. No syncing, nothing copied that you didn't choose.
@@ -28,7 +28,7 @@ list during setup, and shows you exactly what will be copied before it starts.
 
 1. On the Plex PC, open https://github.com/JMSToo/Plex-Library-Builder
 2. Click the green **Code** button, then **Download ZIP**.
-3. Unzip it somewhere permanent, for example `C:\SeedboxPicker`
+3. Unzip it somewhere permanent, for example `C:\PlexLibraryBuilder`
    (not inside Downloads or Program Files).
 4. Double-click **start.bat**.
    - If Windows shows "Windows protected your PC", click **More info → Run anyway**.
@@ -62,7 +62,7 @@ on both PCs and use the Plex PC's Tailscale address instead.
 1. Install Prowlarr on the PC you want searches to come from (e.g. the one with your VPN).
 2. In Prowlarr: **Indexers → Add Indexer**, add your trackers and click **Test**.
 3. In Prowlarr: **Settings → General**, copy the **API Key**.
-4. In Seedbox Picker click **⚙ Settings**, enter Prowlarr's address
+4. In Plex Library Builder click **⚙ Settings**, enter Prowlarr's address
    (e.g. `http://192.168.1.20:9696`) and the API key, and Save.
 5. If it can't connect, allow Prowlarr through that PC's firewall on Private networks and,
    if you use a VPN, turn on its "allow LAN access" option.
