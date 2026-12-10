@@ -2004,6 +2004,22 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 #now{margin:0 18px 16px;display:none;position:sticky;top:0;z-index:7;padding:8px 10px 10px;border-radius:0 0 16px 16px;
  background:rgba(11,14,20,.88);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:0 10px 30px rgba(0,0,0,.35)}
 #nowbody{max-height:42vh;overflow:auto}
+#now .bolt{display:inline-block}
+#now.live .bolt{animation:boltz 1.1s ease-in-out infinite;filter:drop-shadow(0 0 6px #ffcd57)}
+@keyframes boltz{0%,100%{transform:scale(1) rotate(0)}30%{transform:scale(1.35) rotate(-12deg)}60%{transform:scale(.95) rotate(8deg)}}
+#nowmini{margin-left:auto;display:none;align-items:center;gap:8px;font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:55%}
+#now.live #nowmini{display:flex}
+#nowmini .dot{width:8px;height:8px;border-radius:50%;background:var(--seed2);box-shadow:0 0 10px var(--seed2);animation:blink 1s infinite;flex:0 0 auto}
+#now.cp #nowmini{color:var(--plex2)}#now.cp #nowmini .dot{background:var(--plex2);box-shadow:0 0 10px var(--plex2)}
+#now.dl #nowmini{color:var(--seed2)}
+#nowmini .nm{color:var(--mut);font-weight:400;overflow:hidden;text-overflow:ellipsis}
+#nowline{position:absolute;left:0;right:0;bottom:0;height:3px;border-radius:0 0 16px 16px;overflow:hidden;opacity:0;transition:opacity .3s}
+#now.live #nowline{opacity:1}
+#nowline>div{height:100%;width:0;transition:width .8s;background:linear-gradient(90deg,var(--seed),var(--seed2),var(--seed));background-size:200% 100%;animation:barflow 1.2s linear infinite}
+#now.cp #nowline>div{background-image:linear-gradient(90deg,var(--plex),var(--plex2),var(--plex))}
+#now.live::before{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+ background:linear-gradient(100deg,transparent 30%,rgba(255,255,255,.06) 50%,transparent 70%);background-size:250% 100%;animation:sweep 2.4s linear infinite}
+@keyframes sweep{from{background-position:150% 0}to{background-position:-100% 0}}
 @media (max-width:640px){#nowbody{max-height:34vh}}
 #now .nh{display:flex;align-items:center;gap:10px;margin-bottom:8px}
 #now .nh h2{margin:0;font-size:16px}
@@ -2058,7 +2074,7 @@ body{margin:0;font-family:"Segoe UI",system-ui,sans-serif;color:var(--txt);min-h
 </style></head><body>
 <div class="top"><button class="btn" style="position:absolute;right:18px;top:16px" onclick="openSettings()">⚙ Settings</button><h1><span class="s">☁ Seedbox</span> &nbsp;➜&nbsp; <span class="p">🖥 Plex PC</span></h1></div>
 <div class="sub">Pick on the left · choose where it goes on the right · hit the button in the middle. Nothing is ever deleted or overwritten.</div>
-<section id="now" data-col="now"><div class="nh" onclick="toggleCol('now')"><button class="tog" title="Collapse / expand">▾</button><h2>⚡ Now</h2><span class="muted" id="nowsum">Your latest grabs and copies, from seedbox to Plex</span></div>
+<section id="now" data-col="now"><div class="nh" onclick="toggleCol('now')"><button class="tog" title="Collapse / expand">▾</button><h2><span class="bolt">⚡</span> Now</h2><span class="muted" id="nowsum">Your latest grabs and copies, from seedbox to Plex</span><span id="nowmini"></span></div><div id="nowline"><div></div></div>
  <div id="nowbody"><div id="nowcards"></div><details id="findrawer" ontoggle="localStorage.finOpen=this.open?1:''"><summary id="finsum"></summary><div id="fincards"></div></details></div></section>
 <div class="wrap" id="wrap">
  <div class="leftcol">
@@ -2473,6 +2489,10 @@ function hub(){
  const cpPct=run.length?(()=>{const t=run.reduce((a,j)=>a+(j.bytes_total||0),0),d=run.reduce((a,j)=>a+(j.bytes_done||0),0);return t?Math.round(100*d/t):0})():0;
  const dlPct=dl.length?Math.round(100*dl.reduce((a,t)=>a+t.size*t.pct/100,0)/Math.max(1,dl.reduce((a,t)=>a+t.size,0))):(gWait.length&&gWait[0].pct!=null?Math.round(gWait[0].pct):null);
  hubLabel=run.length?["Moving to server",cpPct+"%"]:gReady.length?["Getting ready","to move"]:(dl.length||gWait.length)?(dlPct==null?["Sending to","seedbox"]:["Downloading to seedbox",dlPct+"%"]):null;
+ const nowName=(run.find(j=>j.current)||{}).current||(g[0]||{}).name||(dl[0]||{}).name||"";
+ const nw=$("now"),isCp=run.length>0||gReady.length>0;nw.classList.toggle("live",!!hubLabel);nw.classList.toggle("cp",!!hubLabel&&isCp);nw.classList.toggle("dl",!!hubLabel&&!isCp);
+ if(hubLabel){nw.style.display="block";$("nowmini").innerHTML=`<span class="dot"></span>${esc(hubLabel[0])}${hubLabel[1]=="to move"?"":" "+esc(hubLabel[1])}<span class="nm">${esc(nowName)}</span>`;
+  $("nowline").firstElementChild.style.width=(run.length?cpPct:gReady.length?100:(dlPct??8))+"%"}
  updateGo();
 }
 async function openConfirm(){
