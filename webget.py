@@ -848,9 +848,10 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 <div class="row"><button class="sec" onclick="watchlist('movie')">Use my Plex Watchlist: movies</button><button class="sec" onclick="watchlist('tv')">Use my Plex Watchlist: shows</button></div>
 <div id="wsum" class="mut"></div><div id="wres"></div></details>
 
-<details id="scan" ontoggle="if(this.open)scanTick()"><summary>🔎 What am I missing?</summary>
+<details id="scan" ontoggle="if(this.open){scanTick();pinLoad()}"><summary>🔎 What am I missing?</summary>
 <div class="mut" style="margin-top:8px">Checks your Plex libraries against TMDB, a free movie and TV database. It needs a free TMDB key in ⚙ Settings, and Plex running on this PC.</div>
 <div class="row"><button onclick="scan('episodes')">Missing episodes</button><button onclick="scan('collections')">Missing franchise entries</button></div>
+<div id="pinned"></div>
 <div class="mut" style="margin-top:14px">Or look up one person:</div>
 <div class="row"><input id="pname" placeholder="Actor or director name" onkeydown="if(event.key=='Enter')personFind()"><select id="prole"><option value="acting">Actor</option><option value="directing">Director</option></select><button onclick="personFind()">Search</button></div>
 <div id="pcands"></div><div id="pres"></div>
@@ -950,8 +951,9 @@ function scanShow(r){scanData=r;const tv=r.kind=="episodes";
     :(r.items.length?`${r.items.length} franchises have entries you don't have (checked ${r.checked} movies).`:`No missing franchise entries in ${r.checked} movies.`);
   if(r.unchecked.length)head+=` ${r.unchecked.length} couldn't be matched on TMDB.`;
   $("scansum").textContent=head;
-  const rows=r.items.map((x,i)=>tv?
-    `<div class="item"><div><b>${esc(x.title)}</b> <span class="mut">${x.year||""}</span><div class="mut">${x.seasons.map(s=>s.whole?`Season ${s.season}: all ${s.missing.length} episodes`:`Season ${s.season}: ${epList(s.missing)}`).join(" · ")}</div></div><button onclick="scanFindShow(${i})">Find</button><button class="sec" onclick="scanIgnore(${i},true)">Ignore</button></div>`:
+  const air=tv?r.items.filter(x=>x.airing&&!x.pinned).length:0;
+  const rows=(air?`<div class="mut" style="margin:8px 0">${air} of these ${air==1?"is":"are"} still airing. <a href="#" onclick="pinAll();return false">Pin ${air==1?"it":"all of them"}</a> to keep checking ${air==1?"it":"them"} for new episodes.</div>`:"")+r.items.map((x,i)=>tv?
+    `<div class="item"><div><b>${esc(x.title)}</b> <span class="mut">${x.year||""}</span>${badge(x)}<div class="mut">${x.seasons.map(s=>s.whole?`Season ${s.season}: all ${s.missing.length} episodes`:`Season ${s.season}: ${epList(s.missing)}`).join(" · ")}${nextEp(x)?" · "+nextEp(x):""}</div></div><button onclick="scanFindShow(${i})">Find</button><button class="sec" onclick="pinSet(scanData.items[${i}].key,scanData.items[${i}].title,${!x.pinned})">${x.pinned?"Unpin":"Pin"}</button><button class="sec" onclick="scanIgnore(${i},true)">Ignore</button></div>`:
     `<div class="item" style="align-items:flex-start"><div><b>${esc(x.title)}</b><div class="mut">You have ${x.have.length}: ${esc(x.have.join(", "))}</div>${x.missing.map((m,j)=>`<div style="display:flex;gap:8px;align-items:center;margin-top:6px"><span>${esc(m.title)} <span class="mut">${m.year}</span></span><button onclick="findText(scanData.items[${i}].missing[${j}].title+' '+scanData.items[${i}].missing[${j}].year)">Find</button></div>`).join("")}${x.upcoming.length?`<div class="mut" style="margin-top:6px">Not out yet: ${esc(x.upcoming.join(", "))}</div>`:""}</div><button class="sec" onclick="scanIgnore(${i},true)">Ignore</button></div>`).join("");
   const ign=(r.ignored||[]).length?`<div class="mut" style="margin-top:10px">Ignored: ${r.ignored.map((x,i)=>`${esc(x.title)} <a href="#" onclick="scanIgnore(${i},false);return false">stop ignoring</a>`).join(" · ")}</div>`:"";
   const un=r.unchecked.length?`<details style="margin-top:10px"><summary class="mut">Couldn't be matched (${r.unchecked.length})</summary><div class="mut">${r.unchecked.map(esc).join(", ")}</div></details>`:"";
@@ -978,6 +980,23 @@ function personShow(){const d=personData;if(!d)return;const hide=$("pobscure")?$
 <label class="mut" style="display:block;margin:6px 0"><input type="checkbox" id="pobscure" ${hide?"checked":""} onchange="personShow()"> Hide little-known titles</label>
 ${miss.some(x=>x[0].kind=="movie")?"<div class='mut'>Movies you're missing</div>"+part("movie"):""}${miss.some(x=>x[0].kind=="tv")?"<div class='mut' style='margin-top:8px'>Shows you're missing</div>"+part("tv"):""}
 ${hv.length?`<details style="margin-top:10px"><summary class="mut">What you already have (${hv.length})</summary><div class="mut">${hv.map(c=>esc(c.title)+(c.year?" ("+c.year+")":"")).join(", ")}</div></details>`:""}`}
+const badge=x=>x.airing?' <span style="background:#2e7d32;color:#fff;border-radius:8px;padding:1px 7px;font-size:12px">Airing</span>':"";
+const nextEp=x=>x.next?`Next: S${pad(x.next[0])}E${pad(x.next[1])} on ${new Date(x.next[2]+"T00:00").toLocaleDateString(undefined,{month:"short",day:"numeric"})}`:"";
+let pinTimer,pinData=[];
+async function pinLoad(){clearTimeout(pinTimer);
+  try{const d=await api("/api/pinned");
+  if(!d.pins.length){$("pinned").innerHTML="";return}
+  pinData=d.items;const run=d.state=="running";
+  const rows=d.items.map((x,i)=>{const miss=x.seasons.map(s=>s.whole?`Season ${s.season}: all ${s.missing.length} episodes`:`Season ${s.season}: ${epList(s.missing)}`).join(" · ");
+    const line=x.gone?"Not found in your Plex library":[miss||"Up to date",nextEp(x)].filter(Boolean).join(" · ");
+    return `<div class="item"><div><b>${esc(x.title)}</b>${badge(x)}<div class="mut">${esc(line)}</div></div>${x.seasons.length?`<button onclick="pinFind(${i})">Find</button>`:""}<button class="sec" onclick="pinSet('${esc(x.key)}','${esc(x.title).replace(/'/g,"&#39;")}',false)">Unpin</button></div>`}).join("");
+  const wait=d.pins.filter(p=>!d.items.some(x=>x.key==p.key));
+  $("pinned").innerHTML=`<div style="margin-top:14px"><b>📌 Pinned shows</b> <span class="mut">${run?"checking...":d.at?"checked "+new Date(d.at*1000).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})+", rechecked every 6 hours":""}</span> <button class="sec" onclick="pinRefresh()" ${run?"disabled":""}>Check now</button></div>${d.error?`<div class="mut">${esc(d.error)}</div>`:""}${rows}${wait.map(p=>`<div class="item"><div><b>${esc(p.title)}</b><div class="mut">${run?"Checking...":"Not checked yet"}</div></div><button class="sec" onclick="pinSet('${esc(p.key)}','${esc(p.title).replace(/'/g,"&#39;")}',false)">Unpin</button></div>`).join("")}`;
+  if(run)pinTimer=setTimeout(pinLoad,1500)}catch(e){}}
+async function pinRefresh(){try{await api("/api/pinned/refresh",{});pinLoad()}catch(e){$("scansum").textContent=e.message}}
+async function pinSet(key,title,pin){try{await api("/api/scan/pin",{key,title,pin});pinLoad();if(scanData)scanTick()}catch(e){alert(e.message)}}
+function pinFind(i){const x=pinData[i],s=x.seasons[0];findText(x.title+" S"+pad(s.season)+(!s.whole&&s.missing.length==1?"E"+pad(s.missing[0]):""))}
+async function pinAll(){for(const x of scanData.items)if(x.airing&&!x.pinned)await api("/api/scan/pin",{key:x.key,title:x.title,pin:true});pinLoad();scanTick()}
 async function checkUpdate(){try{const u=await api("/api/update/check");$("upd").style.display=u.available?"block":"none"}catch(e){}}
 async function doUpdate(){if(!confirm("Install the update now? The app restarts itself (takes about 20 seconds). Your settings are kept."))return;
   const back=()=>{$("upd").textContent="Restarting... (about 20s)";const t=setInterval(async()=>{try{const r=await fetch("/api/config",{cache:"no-store"});if(r.ok){clearInterval(t);location.reload()}}catch(e){}},2500)};

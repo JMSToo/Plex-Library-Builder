@@ -828,19 +828,23 @@ def _tmdb_cached(ck, ttl, fetch):
     return val
 
 
-def tmdb_tv(tid):
+def tmdb_tv(tid, ttl=86400):
     def fetch():
         d = tmdb_request(f"tv/{tid}")
-        return None if not d else {"seasons": [[s.get("season_number"), s.get("episode_count") or 0]
-                                               for s in d.get("seasons") or []]}
-    return _tmdb_cached(f"tv/{tid}", 86400, fetch)
+        if not d:
+            return None
+        nxt = d.get("next_episode_to_air") or {}
+        return {"seasons": [[s.get("season_number"), s.get("episode_count") or 0] for s in d.get("seasons") or []],
+                "status": d.get("status") or "",
+                "next": [nxt.get("season_number"), nxt.get("episode_number"), nxt["air_date"]] if nxt.get("air_date") else None}
+    return _tmdb_cached(f"tv2/{tid}", ttl, fetch)
 
 
-def tmdb_season(tid, n):
+def tmdb_season(tid, n, ttl=86400):
     def fetch():
         d = tmdb_request(f"tv/{tid}/season/{n}")
         return None if not d else [[e.get("episode_number"), e.get("air_date") or ""] for e in d.get("episodes") or []]
-    return _tmdb_cached(f"tv/{tid}/season/{n}", 86400, fetch)
+    return _tmdb_cached(f"tv/{tid}/season/{n}", ttl, fetch)
 
 
 def tmdb_movie(mid):
@@ -973,32 +977,32 @@ def _each(items, work, label):
     return out
 
 
+def _show_status(s, today, ttl=86400):
+    """One show: which aired episodes are missing, and whether it's still airing."""
+    tid = s["tmdb"] or tmdb_search("tv", s["title"], s["year"])
+    info = tid and tmdb_tv(tid, ttl)
+    if not info:
+        return {"unchecked": s["title"]}
+    seasons = []
+    for n, count in info["seasons"]:
+        if not n or not count:  # season 0 is specials; skipped
+            continue
+        got = {e for sn, e in s["eps"] if sn == n}
+        if all(e in got for e in range(1, count + 1)):
+            continue
+        aired = [e for e, d in (tmdb_season(tid, n, ttl) or []) if e and d and d <= today]
+        miss = sorted(e for e in aired if e not in got)
+        if miss:
+            seasons.append({"season": n, "missing": miss, "whole": not got})
+    return {"key": f"tv:{tid}", "title": s["title"], "year": s["year"], "seasons": seasons,
+            "airing": info["status"] == "Returning Series" or bool(info["next"]), "next": info["next"]}
+
+
 def _scan_episodes():
     _, shows = _plex_snapshot(True)
     today = _dt.date.today().isoformat()
-
-    def work(s):
-        tid = s["tmdb"] or tmdb_search("tv", s["title"], s["year"])
-        info = tid and tmdb_tv(tid)
-        if not info:
-            return {"unchecked": s["title"]}
-        seasons = []
-        for n, count in info["seasons"]:
-            if not n or not count:  # season 0 is specials; skipped
-                continue
-            got = {e for sn, e in s["eps"] if sn == n}
-            if all(e in got for e in range(1, count + 1)):
-                continue
-            aired = [e for e, d in (tmdb_season(tid, n) or []) if e and d and d <= today]
-            miss = sorted(e for e in aired if e not in got)
-            if miss:
-                seasons.append({"season": n, "missing": miss, "whole": not got})
-        if not seasons:
-            return {"ok": True}
-        return {"key": f"tv:{tid}", "title": s["title"], "year": s["year"], "seasons": seasons}
-
-    done = _each(shows, work, "Checking shows")
-    found = [d for d in done if d and d.get("key")]
+    done = _each(shows, lambda s: _show_status(s, today), "Checking shows")
+    found = [d for d in done if d and d.get("key") and d["seasons"]]
     return {"kind": "episodes", "checked": len(shows), "items": sorted(found, key=lambda d: _key(d["title"])),
             "unchecked": sorted(d["unchecked"] for d in done if d and d.get("unchecked"))}
 
@@ -1043,8 +1047,8 @@ def _scan_view(raw):
     """The saved results minus anything you chose to ignore."""
     if not raw:
         return None
-    ign = _load_ignore()
-    return dict(raw, items=[i for i in raw["items"] if i["key"] not in ign],
+    ign, pins = _load_ignore(), _load_pins()
+    return dict(raw, items=[dict(i, pinned=i["key"] in pins) for i in raw["items"] if i["key"] not in ign],
                 ignored=[{"key": i["key"], "title": i["title"]} for i in raw["items"] if i["key"] in ign])
 
 
@@ -1187,6 +1191,115 @@ def api_person_credits():
     have = [c for c in credits if owned(c)]
     missing = [c for c in credits if not owned(c)]
     return jsonify(have=have, missing=missing)
+
+
+# ---- pinned shows: shows you're following, re-checked fresh every few hours ----
+
+SCAN_PINS_PATH = os.path.join(APP_DIR, "scan_pins.json")
+PINNED = {"state": "idle", "at": 0, "items": [], "error": ""}
+PIN_LOCK = threading.Lock()
+
+
+def _load_pins():
+    try:
+        with open(SCAN_PINS_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _pinned_run():
+    """Check just the pinned shows against Plex, skipping the day-long TMDB cache."""
+    with PIN_LOCK:
+        if PINNED["state"] == "running":
+            return
+        PINNED["state"] = "running"
+    try:
+        pins = _load_pins()
+        items = []
+        if pins:
+            ids = {int(k[3:]) for k in pins}
+            _, shows = _plex_snapshot(True)
+            today = _dt.date.today().isoformat()
+
+            def one(s):
+                if s["tmdb"] and s["tmdb"] not in ids:
+                    return None
+                try:
+                    return _show_status(s, today, 0)
+                except TmdbFatal:
+                    raise
+                except Exception as ex:
+                    print(f"[pinned] {s['title']}: {ex}")
+                    return None
+
+            with _cf.ThreadPoolExecutor(max_workers=4) as pool:
+                got = {d["key"]: d for d in pool.map(one, shows) if d and d.get("key") in pins}
+            for k, title in pins.items():
+                items.append(got.get(k) or {"key": k, "title": title, "gone": True, "seasons": []})
+            items.sort(key=lambda d: _key(d["title"]))
+        with PIN_LOCK:
+            PINNED.update(state="done", at=time.time(), items=items, error="")
+    except Exception as ex:
+        print(f"[pinned] failed: {ex}")
+        with PIN_LOCK:
+            PINNED.update(state="error", error=str(ex))
+    finally:
+        _tmdb_save()
+
+
+def _pinned_loop():
+    time.sleep(60)
+    while True:
+        try:
+            if _load_pins() and tmdb_key():
+                _pinned_run()
+        except Exception as ex:
+            print(f"[pinned] {ex}")
+        time.sleep(6 * 3600)
+
+
+def _start_pinned():
+    if tmdb_key() and PINNED["state"] != "running":
+        threading.Thread(target=_pinned_run, daemon=True).start()
+
+
+@app.get("/api/pinned")
+def api_pinned():
+    with PIN_LOCK:
+        out = {k: PINNED[k] for k in ("state", "at", "items", "error")}
+    out["pins"] = [{"key": k, "title": t} for k, t in _load_pins().items()]
+    return jsonify(out)
+
+
+@app.post("/api/pinned/refresh")
+def api_pinned_refresh():
+    if not tmdb_key():
+        abort(400, "Add your free TMDB key in ⚙ Settings first.")
+    _start_pinned()
+    return jsonify(ok=True)
+
+
+@app.post("/api/scan/pin")
+def api_scan_pin():
+    b = request.get_json(force=True) or {}
+    key, title = str(b.get("key") or ""), str(b.get("title") or "")
+    if not _re.fullmatch(r"tv:\d+", key):
+        abort(400, "Bad request.")
+    pins = _load_pins()
+    if b.get("pin"):
+        pins[key] = title
+    else:
+        pins.pop(key, None)
+    with open(SCAN_PINS_PATH + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(pins, f, indent=1)
+    os.replace(SCAN_PINS_PATH + ".tmp", SCAN_PINS_PATH)
+    if b.get("pin"):
+        _start_pinned()
+    else:
+        with PIN_LOCK:
+            PINNED["items"] = [i for i in PINNED["items"] if i["key"] != key]
+    return jsonify(ok=True)
 
 
 @app.get("/api/plex/watchlist")
@@ -1766,6 +1879,8 @@ def main():
     print(f"\nOpen http://localhost:{port} on this PC, or http://<this-PC's-IP>:{port} from your other computer.")
     print("Close this window to stop the app.\n")
     from waitress import serve  # production-grade server that works well on Windows
+
+    threading.Thread(target=_pinned_loop, daemon=True).start()
 
     serve(app, host=CFG["listen_host"], port=port, threads=8)
 
