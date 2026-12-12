@@ -981,6 +981,12 @@ def _clean_url(value, what):
     return url
 
 
+@app.get("/api/search_enabled")
+def api_search_enabled():
+    p = CFG.get("prowlarr") or {}
+    return jsonify(enabled=bool(p.get("url") and p.get("api_key")))
+
+
 @app.get("/api/settings")
 def api_settings_get():
     p, q = CFG.get("prowlarr") or {}, CFG.get("qbittorrent") or {}
