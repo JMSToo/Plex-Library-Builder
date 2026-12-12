@@ -6,6 +6,7 @@ Only download what you have the right to: public domain, openly licensed,
 your own uploads, or videos whose owner allows it.
 """
 import base64
+import datetime
 import hashlib
 import http.cookiejar
 import html.parser
@@ -16,6 +17,7 @@ import re
 import shutil
 import socket
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -194,11 +196,28 @@ def search_indexers(q):
         if r.get("protocol") not in (None, "torrent") or not link:
             continue
         seeders = r.get("seeders") or 0
-        note = [r.get("indexer") or "", core.human(r.get("size") or 0), f"{seeders} seeders"]
-        found.append((seeders, {"title": r.get("title") or "?", "url": r.get("infoUrl") or "",
-                                "link": link, "note": " · ".join(n for n in note if n)}))
-    found.sort(key=lambda f: -f[0])
-    return [f[1] for f in found[:50]]
+        size = r.get("size") or 0
+        note = [r.get("indexer") or "", core.human(size), f"{seeders} seeders"]
+        found.append({"title": r.get("title") or "?", "url": r.get("infoUrl") or "", "link": link,
+                      "note": " · ".join(n for n in note if n), "seeders": seeders, "size": size,
+                      "added": _added(r)})
+    found.sort(key=lambda f: -f["seeders"])
+    return found[:100]
+
+
+def _added(r):
+    """When the release was posted, as seconds since 1970 (0 if the indexer doesn't say)."""
+    try:
+        d = datetime.datetime.fromisoformat(str(r.get("publishDate") or "").replace("Z", "+00:00"))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=datetime.timezone.utc)
+        return int(d.timestamp())
+    except ValueError:
+        pass
+    try:
+        return int(time.time() - float(r["age"]) * 86400) if r.get("age") is not None else 0
+    except (TypeError, ValueError):
+        return 0
 
 
 def from_prowlarr(url):
@@ -817,6 +836,7 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 <section><b>Or search</b>
 <div class="row"><select id="source" style="flex:0 0 auto"><option value="archive">Internet Archive</option><option value="youtube">YouTube</option></select>
 <input id="q" placeholder="Search" onkeydown="if(event.key=='Enter')search()"><button onclick="search()">Search</button></div>
+<div id="sortrow" class="row" style="display:none"><label class="mut" style="margin:0">Sort by <select id="sortby" style="flex:0 0 auto" onchange="sortMode=this.value;renderResults()"><option value="seeders">Most seeders</option><option value="new">Newest first</option><option value="old">Oldest first</option><option value="big">Biggest first</option><option value="small">Smallest first</option></select></label></div>
 <div id="results"></div></section>
 
 <section><b>Downloads</b><div id="jobs" class="mut">Nothing yet.</div></section>
@@ -865,9 +885,14 @@ async function indexerOption(){const on=(await api("/api/search_enabled")).enabl
   if(on&&!o)$("source").add(new Option("My indexers (Prowlarr)","indexers"));if(!on&&o)o.remove()}
 async function init(){const c=await api("/api/config");libs=c.libraries;$("lib").innerHTML=libs.map(l=>`<option>${esc(l.name)}</option>`).join("");folders();
   $("ver").textContent="v"+c.version;jobs();checkUpdate();await indexerOption()}
-async function search(){$("results").textContent="Searching...";
-  try{const d=await api("/api/get/search?"+new URLSearchParams({source:$("source").value,q:$("q").value}));found=d.results;
-  $("results").innerHTML=found.map((r,i)=>`<div class="item"><div>${esc(r.title)}<div class="mut">${esc(r.note)}${/^https?:/i.test(r.url)?` · <a href="${esc(r.url)}" target="_blank" rel="noopener">view</a>`:""}</div></div><button onclick="pick(found[${i}].link||found[${i}].url)">Get</button>${r.torrent?`<button class="sec" onclick="pick(found[${i}].torrent)">Torrent</button>`:""}</div>`).join("")||"No results."}
+let sortMode="seeders";
+function ago(t){const d=(Date.now()/1000-t)/86400;return d<1?"today":d<30?Math.floor(d)+" days ago":d<365?Math.floor(d/30)+" months ago":(d/365).toFixed(1).replace(".0","")+" years ago"}
+function renderResults(){const sortable=found.length&&found[0].seeders!==undefined;$("sortrow").style.display=sortable?"flex":"none";
+  if(sortable){const k={seeders:r=>-r.seeders,new:r=>-r.added,old:r=>r.added||1e12,big:r=>-r.size,small:r=>r.size||1e18}[sortMode];
+  $("sortby").value=sortMode;found.sort((a,b)=>k(a)-k(b)||b.seeders-a.seeders)}
+  $("results").innerHTML=found.map((r,i)=>`<div class="item"><div>${esc(r.title)}<div class="mut">${esc(r.note)}${r.added?" · "+ago(r.added):""}${/^https?:/i.test(r.url)?` · <a href="${esc(r.url)}" target="_blank" rel="noopener">view</a>`:""}</div></div><button onclick="pick(found[${i}].link||found[${i}].url)">Get</button>${r.torrent?`<button class="sec" onclick="pick(found[${i}].torrent)">Torrent</button>`:""}</div>`).join("")||"No results."}
+async function search(){$("results").textContent="Searching...";$("sortrow").style.display="none";
+  try{const d=await api("/api/get/search?"+new URLSearchParams({source:$("source").value,q:$("q").value}));found=d.results;renderResults()}
   catch(e){$("results").textContent=e.message}}
 async function start(url,files){say("Adding...");
   try{await api("/api/get/start",{url,files,library:$("lib").value,folder:$("folder").value,subfolder:$("sub").value,name:$("name").value});
