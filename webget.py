@@ -823,7 +823,8 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 <div class="mut">Internet Archive, YouTube, web pages, magnet links and torrents. Download only public domain or openly licensed videos, your own uploads, or ones the owner allows.</div>
 
 <section><b>1. Save to</b>
-<div class="row"><select id="lib" onchange="folders()"></select><select id="folder" onchange="subs()"></select></div>
+<div class="row"><select id="lib" onchange="libTouched=true;$('guess').textContent='';folders()"></select><select id="folder" onchange="subs()"></select></div>
+<div id="guess" class="mut"></div>
 <div class="row"><input id="sub" list="subs" placeholder="Subfolder, e.g. Show Name/Season 01 (optional)"><datalist id="subs"></datalist></div>
 <div class="row"><input id="name" placeholder="Name, e.g. Title (1925) (optional)"></div>
 <div class="mut">Torrents get their own folder inside the one you pick.</div></section>
@@ -893,7 +894,7 @@ function renderResults(){const sortable=found.length&&found[0].seeders!==undefin
   if(sortable){const k={seeders:r=>-r.seeders,new:r=>-r.added,old:r=>r.added||1e12,big:r=>-r.size,small:r=>r.size||1e18}[sortMode];
   $("sortby").value=sortMode;found.sort(sortMode=="name"?(a,b)=>(a.indexer||"~").localeCompare(b.indexer||"~",undefined,{sensitivity:"base"})||b.seeders-a.seeders:(a,b)=>k(a)-k(b)||b.seeders-a.seeders)}
   const shown=found.map((r,i)=>[r,i]).filter(x=>!indexerFilter||x[0].indexer==indexerFilter);
-  $("results").innerHTML=shown.map(([r,i])=>`<div class="item"><div>${esc(r.title)}<div class="mut">${esc(r.note)}${r.added?" · "+ago(r.added):""}${/^https?:/i.test(r.url)?` · <a href="${esc(r.url)}" target="_blank" rel="noopener">view</a>`:""}</div></div><button onclick="pick(found[${i}].link||found[${i}].url)">Get</button>${r.torrent?`<button class="sec" onclick="pick(found[${i}].torrent)">Torrent</button>`:""}</div>`).join("")||"No results."}
+  $("results").innerHTML=shown.map(([r,i])=>`<div class="item"><div>${esc(r.title)}<div class="mut">${esc(r.note)}${r.added?" · "+ago(r.added):""}${/^https?:/i.test(r.url)?` · <a href="${esc(r.url)}" target="_blank" rel="noopener">view</a>`:""}</div></div><button onclick="pick(found[${i}].link||found[${i}].url,found[${i}].title)">Get</button>${r.torrent?`<button class="sec" onclick="pick(found[${i}].torrent,found[${i}].title)">Torrent</button>`:""}</div>`).join("")||"No results."}
 function indexerList(){const n={};for(const r of found)if(r.indexer)n[r.indexer]=(n[r.indexer]||0)+1;
   const names=Object.keys(n).sort((a,b)=>a.toLowerCase().localeCompare(b.toLowerCase()));if(!n[indexerFilter])indexerFilter="";
   $("indexerby").innerHTML=`<option value="">All indexers (${found.length})</option>`+names.map(x=>`<option value="${esc(x)}">${esc(x)} (${n[x]})</option>`).join("");$("indexerby").value=indexerFilter;
@@ -903,17 +904,24 @@ async function search(){$("results").textContent="Searching...";$("sortrow").sty
   catch(e){$("results").textContent=e.message}}
 async function start(url,files){say("Adding...");
   try{await api("/api/get/start",{url,files,library:$("lib").value,folder:$("folder").value,subfolder:$("sub").value,name:$("name").value});
-  say("Added to Downloads below.");$("files").innerHTML="";$("name").value="";jobs()}catch(e){say(e.message)}}
+  say("Added to Downloads below.");$("files").innerHTML="";$("name").value="";libTouched=false;jobs()}catch(e){say(e.message)}}
 function show(url,list){current=url;
   if(!list.length)return say("No downloadable files found there.");say("Choose what to download (often one copy is enough).");
   links=list.filter(f=>f.link);const files=list.filter(f=>!f.link);
   $("files").innerHTML=files.map(f=>`<label class="item"><input type="checkbox" value="${esc(f.name)}"><span>${esc(f.label||f.name)}</span><small class="mut">${f.size?gb(f.size):""}</small></label>`).join("")+(files.length?'<button onclick="chosen()">Download selected</button>':"")+links.map((f,i)=>`<div class="item"><span>${esc(f.label)}</span><button onclick="pick(links[${i}].link)">${/^magnet:/i.test(f.link)?"Send to qBittorrent":"Open torrent"}</button></div>`).join("");
   $("files").scrollIntoView({behavior:"smooth"})}
-async function pick(url){if(!url)return;$("files").innerHTML="";say("");$("url").value=url;
+let libTouched=false;
+async function autoLib(url,title){$("guess").textContent="";
+  if(libTouched||/^https?:\/\/((www|m)\.)?(youtube\.com|youtu\.be)\//i.test(url||""))return;
+  try{const d=await Promise.race([api("/api/get/guess?"+new URLSearchParams({title:title||"",url:url||""})),new Promise((_,no)=>setTimeout(no,4000))]);
+  if(d.library){if($("lib").value!=d.library){$("lib").value=d.library;folders()}
+    $("guess").textContent=`Saving to ${d.library}: ${d.why}. Choose another library first if that's wrong.`}
+  else if(d.kind)$("guess").textContent=`Looks like ${d.kind}, but you have no ${d.kind} library, so I left it alone.`}catch(e){}}
+async function pick(url,title){if(!url)return;$("files").innerHTML="";say("");$("url").value=url;await autoLib(url,title);
   if(/^magnet:/i.test(url)||/^https?:\/\/((www|m)\.)?(youtube\.com|youtu\.be)\//i.test(url))return start(url,[]);
   say("Looking...");
   try{const d=await api("/api/get/files?"+new URLSearchParams({url}));if(d.send)return start(d.send,[]);show(url,d.files)}catch(e){say(e.message)}}
-async function upload(file){if(!file)return;$("files").innerHTML="";say("Reading the torrent...");const fd=new FormData();fd.append("torrent",file);
+async function upload(file){if(!file)return;$("files").innerHTML="";say("Reading the torrent...");await autoLib("",file.name.replace(/\.torrent$/i,""));const fd=new FormData();fd.append("torrent",file);
   try{const d=await api("/api/get/upload",fd);$("url").value="";show(d.link,d.files)}catch(e){say(e.message)}}
 function chosen(){const f=[...document.querySelectorAll("#files input:checked")].map(i=>i.value);if(!f.length)return say("Tick at least one file.");start(current,f)}
 async function cancel(id){await api("/api/get/cancel",{id});jobs()}

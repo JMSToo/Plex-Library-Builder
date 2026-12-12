@@ -47,6 +47,11 @@ your qBittorrent username and password.
   tick which files to download first.
 - Paste a web page to list the videos, magnet links and torrents on it.
 - Results from **My indexers (Prowlarr)** can be sorted by seeders, date added, file size or indexer name, filtered to a single indexer, and show how old each one is.
+- **Auto library:** when you press Get, the app works out whether it's a movie, TV show or anime and picks
+  the matching library for you (a library counts as a match if its name has words like Movies, TV, Anime or
+  Music). It reads the name (season and episode numbers, a year, release-group tags like `[SubsPlease]`)
+  and, if you've added a TMDB key, checks TMDB too, which is more reliable. If you choose a library yourself
+  before pressing Get, it leaves your choice alone. YouTube links are never guessed.
 - **Cancel** stops a torrent in qBittorrent. Remove it there if you don't want it.
 - When a torrent finishes, qBittorrent keeps sharing it according to your qBittorrent settings.
   Other peers can see your internet address.

@@ -1193,6 +1193,114 @@ def api_person_credits():
     return jsonify(have=have, missing=missing)
 
 
+# --------------------------------------------------------------------------
+# Guess whether a download is a movie, TV show or anime, to pre-pick the library.
+# --------------------------------------------------------------------------
+
+_TV_SIG = _re.compile(r"\bS\d{1,2}\s?E\d{1,3}\b|\b\d{1,2}x\d{2,3}\b|\bseasons?\s*\d+|\bS\d{1,2}\b|"
+                      r"\bcomplete (series|season)", _re.I)
+_EP_SIG = _re.compile(r"\s-\s\d{1,3}(v\d)?(\s|$|\[|\()")
+_MUSIC_SIG = _re.compile(r"\b(flac|mp3|320 ?kbps|discography|ost|soundtrack)\b|\balbum\b", _re.I)
+_AUDIO_SIG = _re.compile(r"\b(audiobook|epub|mobi|azw3|unabridged)\b", _re.I)
+_YEAR = _re.compile(r"(?<!\d)((?:19|20)\d\d)(?!\d)")
+_CUT = _re.compile(r"\b(?:(?:19|20)\d\d|S\d{1,2}(?:\s?E\d+)?|seasons?|\d{3,4}p|blu-?ray|bdrip|brrip|web-?rip|web-?dl|hdtv|"
+                   r"dvdrip|x26[45]|h\.?26[45]|hevc|remux|complete|batch|dual audio|multi|uncut|extended|proper|repack|"
+                   r"\d{1,2}x\d{2})\b", _re.I)
+
+
+def _name_from(title, url):
+    """The best name we have: the title if given, else a magnet's name or the link's file name."""
+    if (title or "").strip():
+        return title.strip()
+    url = (url or "").strip()
+    if url.lower().startswith("magnet:"):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+        return (q.get("dn") or [""])[0]
+    path = urllib.parse.unquote(urllib.parse.urlparse(url).path).rstrip("/").rsplit("/", 1)[-1]
+    return _re.sub(r"\.(torrent|mkv|mp4|avi|m4v|mov)$", "", path, flags=_re.I)
+
+
+def _search_title(text):
+    """(title, year) with release-group tags, quality words and episode numbers stripped."""
+    t = _re.sub(r"\.(mkv|mp4|avi|m4v|mov|torrent|zip|rar|iso)$", "", text.strip(), flags=_re.I)
+    t = _re.sub(r"[._]+", " ", t)
+    years = [m for m in _YEAR.finditer(t) if m.start() > 0]
+    year = int(years[0].group(1)) if years else None
+    t = _re.sub(r"\[[^\]]*\]|\{[^}]*\}|\([^)]*\)", " ", t)
+    for m in _CUT.finditer(t):
+        if m.start() > 0:
+            t = t[:m.start()]
+            break
+    t = _re.sub(r"\s-\s\d{1,3}(v\d)?\s*$", "", t)
+    return _re.sub(r"\s+", " ", t).strip(" -"), year
+
+
+def _tmdb_identify(title, year, hint):
+    """What TMDB says this is: {"media": "movie"|"tv", "anime": bool, "name": str}, or None if unsure."""
+    def fetch():
+        path = {"movie": "search/movie", "tv": "search/tv"}.get(hint, "search/multi")
+        params = {"query": title}
+        if year and hint == "movie":
+            params["year"] = year
+        elif year and hint == "tv":
+            params["first_air_date_year"] = year
+        results = [r for r in ((tmdb_request(path, params) or {}).get("results") or [])[:5]
+                   if (r.get("media_type") or hint) in ("movie", "tv")]
+        want = _key(title)
+        for r in results:
+            names = {_key(r.get("title") or r.get("name") or ""), _key(r.get("original_title") or r.get("original_name") or "")}
+            if want in names or (len(results) == 1 and len(want) > 3):
+                japanese = r.get("original_language") == "ja" or "JP" in (r.get("origin_country") or [])
+                return {"media": r.get("media_type") or hint, "name": r.get("title") or r.get("name") or "",
+                        "anime": 16 in (r.get("genre_ids") or []) and japanese}
+        return None
+    return _tmdb_cached(f"guess/{hint}/{_key(title)}/{year or ''}", 7 * 86400, fetch)
+
+
+def _library_for(kind, media):
+    """Name of your library for this kind of thing. An anime movie falls back to Movies if there's no Anime library."""
+    for want in ((kind, media) if kind == "anime" else (kind,)):
+        for name in CFG.get("libraries") or {}:
+            if library_kind(name) == want:
+                return name
+    return None
+
+
+def guess_kind(title="", url=""):
+    text = _name_from(title, url)
+    out = {"kind": None, "media": None, "library": None, "why": ""}
+    if not text:
+        return out
+    t = _re.sub(r"[._]+", " ", text)
+    if _MUSIC_SIG.search(t) or _AUDIO_SIG.search(t):
+        kind = "audio" if _AUDIO_SIG.search(t) else "music"
+        return dict(out, kind=kind, library=_library_for(kind, None), why=f"it looks like {kind} from the name")
+    fansub = bool(_re.match(r"\s*\[[^\]]+\]", text))
+    tv_sig, ep_sig = bool(_TV_SIG.search(t)), bool(_EP_SIG.search(t))
+    clean, year = _search_title(text)
+    name_kind = "anime" if fansub and (tv_sig or ep_sig) else "tv" if tv_sig else "movie" if year else None
+    kind, media, why = name_kind, "tv" if name_kind in ("tv", "anime") else "movie" if name_kind else None, "from the name"
+    if tmdb_key() and len(clean) > 1:
+        try:
+            info = _tmdb_identify(clean, year, "tv" if name_kind in ("tv", "anime") else "movie" if name_kind else None)
+        except Exception as ex:
+            print(f"[guess] TMDB lookup failed: {ex}")
+            info = None
+        if info:
+            kind, media, why = "anime" if info["anime"] else info["media"], info["media"], f"TMDB says {info['name']} is {'anime' if info['anime'] else 'a ' + ('TV show' if info['media'] == 'tv' else 'movie')}"
+    if not kind:
+        return out
+    if why == "from the name":
+        why = {"anime": "the name looks like an anime release", "tv": "the name has a season or episode number",
+               "movie": "the name has a year and no episode number"}[kind]
+    return dict(out, kind=kind, media=media, library=_library_for(kind, media), why=why)
+
+
+@app.get("/api/get/guess")
+def api_get_guess():
+    return jsonify(guess_kind(request.args.get("title") or "", request.args.get("url") or ""))
+
+
 # ---- pinned shows: shows you're following, re-checked fresh every few hours ----
 
 SCAN_PINS_PATH = os.path.join(APP_DIR, "scan_pins.json")
