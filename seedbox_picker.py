@@ -1491,7 +1491,8 @@ def update_latest():
     if src.startswith("github:"):
         repo = src.split(":", 1)[1].strip("/")
         branch = CFG.get("update_branch") or "main"
-        vtxt = _http_get(f"https://raw.githubusercontent.com/{repo}/{branch}/VERSION").decode().strip()
+        # GitHub keeps raw files cached for about 5 minutes; a changing ?t= makes it hand over the newest one
+        vtxt = _http_get(f"https://raw.githubusercontent.com/{repo}/{branch}/VERSION?t={int(time.time())}").decode().strip()
 
         def fetch():
             # One file at a time from raw.githubusercontent.com (same host as the version check)

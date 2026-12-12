@@ -1048,4 +1048,5 @@ async function doUpdate(){if(!confirm("Install the update now? The app restarts 
   try{const r=await api("/api/update/apply",{});if(r.deferred){$("upd").textContent="Update will install when the current download finishes";return}back()}
   catch(e){if(e instanceof TypeError)back();else alert(e.message)}}
 init().catch(e=>say(e.message));
+setInterval(checkUpdate,15*60*1000);
 </script></body></html>"""
