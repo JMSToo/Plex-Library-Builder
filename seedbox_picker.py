@@ -49,6 +49,7 @@ def load_config():
     cfg.setdefault("access_pin", "")
     cfg.setdefault("plex", {})
     cfg.setdefault("prowlarr", {})
+    cfg.setdefault("tmdb", {})
     cfg.setdefault("qbittorrent", {})
     cfg["qbittorrent"].setdefault("url", DEFAULT_QBIT_URL)
     cfg["qbittorrent"].setdefault("username", "")
@@ -727,6 +728,407 @@ def api_wantlist_mark():
 
 
 # --------------------------------------------------------------------------
+# What's missing: episodes of the shows you have, the rest of your movie
+# franchises (both checked against TMDB), and your Plex Watchlist. Read-only.
+# --------------------------------------------------------------------------
+
+import concurrent.futures as _cf
+import datetime as _dt
+
+TMDB_BASE = "https://api.themoviedb.org/3"
+PLEX_DISCOVER = "https://discover.provider.plex.tv"
+TMDB_CACHE_PATH = os.path.join(APP_DIR, "tmdb_cache.json")
+SCAN_IGNORE_PATH = os.path.join(APP_DIR, "scan_ignore.json")
+_TMDB = {"data": None, "dirty": False, "lock": threading.Lock()}
+SCAN = {"state": "idle", "what": "", "done": 0, "total": 0, "msg": "", "raw": None, "error": "", "fatal": ""}
+SCAN_LOCK = threading.Lock()
+
+
+class TmdbFatal(RuntimeError):
+    """A problem that affects every lookup (bad key, no internet): stop the scan."""
+
+
+def tmdb_key():
+    return (((CFG.get("tmdb") or {}).get("api_key")) or "").strip()
+
+
+def tmdb_request(path, params=None, key=None):
+    """One call to TMDB. Returns the JSON, or None if TMDB doesn't know it (404)."""
+    key = key or tmdb_key()
+    if not key:
+        raise TmdbFatal("Add your free TMDB key in Settings first.")
+    q = dict(params or {})
+    headers = {"Accept": "application/json", "User-Agent": "plex-library-builder"}
+    if key.startswith("eyJ"):  # the long "API Read Access Token" works as a bearer token
+        headers["Authorization"] = "Bearer " + key
+    else:
+        q["api_key"] = key
+    url = f"{TMDB_BASE}/{path.lstrip('/')}?" + urllib.parse.urlencode(q)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30,
+                                        context=_ssl_context()) as r:
+                return json.loads(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as ex:
+            if ex.code == 404:
+                return None
+            if ex.code == 401:
+                raise TmdbFatal("TMDB didn't accept that key. Copy the \"API Key\" from your TMDB account's API settings.")
+            if ex.code == 429 and attempt < 2:
+                try:
+                    wait = int(ex.headers.get("Retry-After") or 2)
+                except ValueError:
+                    wait = 2
+                time.sleep(min(wait, 10))
+                continue
+            raise RuntimeError(f"TMDB said {ex.code}.")
+        except OSError as ex:
+            if attempt < 2:
+                time.sleep(1)
+                continue
+            raise TmdbFatal(f"Couldn't reach TMDB ({ex}).")
+
+
+def _tmdb_cache():
+    with _TMDB["lock"]:
+        if _TMDB["data"] is None:
+            try:
+                with open(TMDB_CACHE_PATH, "r", encoding="utf-8") as f:
+                    _TMDB["data"] = json.load(f)
+            except Exception:
+                _TMDB["data"] = {}
+        return _TMDB["data"]
+
+
+def _tmdb_save():
+    with _TMDB["lock"]:
+        if not _TMDB["dirty"] or _TMDB["data"] is None:
+            return
+        cutoff = time.time() - 45 * 86400  # forget old entries so the file stays small
+        _TMDB["data"] = {k: v for k, v in _TMDB["data"].items() if v[0] > cutoff}
+        try:
+            with open(TMDB_CACHE_PATH + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(_TMDB["data"], f)
+            os.replace(TMDB_CACHE_PATH + ".tmp", TMDB_CACHE_PATH)
+            _TMDB["dirty"] = False
+        except OSError as ex:
+            print(f"[scan] couldn't save the TMDB cache: {ex}")
+
+
+def _tmdb_cached(ck, ttl, fetch):
+    data = _tmdb_cache()
+    with _TMDB["lock"]:
+        hit = data.get(ck)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    val = fetch()
+    with _TMDB["lock"]:
+        data[ck] = [time.time(), val]
+        _TMDB["dirty"] = True
+    return val
+
+
+def tmdb_tv(tid):
+    def fetch():
+        d = tmdb_request(f"tv/{tid}")
+        return None if not d else {"seasons": [[s.get("season_number"), s.get("episode_count") or 0]
+                                               for s in d.get("seasons") or []]}
+    return _tmdb_cached(f"tv/{tid}", 86400, fetch)
+
+
+def tmdb_season(tid, n):
+    def fetch():
+        d = tmdb_request(f"tv/{tid}/season/{n}")
+        return None if not d else [[e.get("episode_number"), e.get("air_date") or ""] for e in d.get("episodes") or []]
+    return _tmdb_cached(f"tv/{tid}/season/{n}", 86400, fetch)
+
+
+def tmdb_movie(mid):
+    def fetch():
+        d = tmdb_request(f"movie/{mid}")
+        if not d:
+            return None
+        c = d.get("belongs_to_collection") or {}
+        return {"collection": [c["id"], c.get("name") or ""] if c.get("id") else None}
+    return _tmdb_cached(f"movie/{mid}", 7 * 86400, fetch)
+
+
+def tmdb_collection(cid):
+    def fetch():
+        d = tmdb_request(f"collection/{cid}")
+        return None if not d else {"name": d.get("name") or "", "parts": [
+            [p.get("id"), p.get("title") or "", p.get("release_date") or ""] for p in d.get("parts") or []]}
+    return _tmdb_cached(f"collection/{cid}", 7 * 86400, fetch)
+
+
+def tmdb_search(kind, title, year):
+    """The TMDB id for a title Plex couldn't give us one for. Only a clear match counts."""
+    def fetch():
+        params = {"query": title}
+        if year:
+            params["year" if kind == "movie" else "first_air_date_year"] = year
+        d = tmdb_request(f"search/{kind}", params) or {}
+        for r in (d.get("results") or [])[:5]:
+            name = r.get("title") or r.get("name") or ""
+            date = r.get("release_date") or r.get("first_air_date") or ""
+            if _key(name) == _key(title) and (not year or not date[:4].isdigit() or abs(int(date[:4]) - year) <= 1):
+                return r.get("id")
+        return None
+    return _tmdb_cached(f"search/{kind}/{_key(title)}/{year or ''}", 7 * 86400, fetch)
+
+
+def _plex_get(path, params=None):
+    base = ((CFG.get("plex") or {}).get("url") or "http://127.0.0.1:32400").rstrip("/")
+    tok = _plex_token()
+    url = base + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    req = urllib.request.Request(url, headers={"Accept": "application/json", **({"X-Plex-Token": tok} if tok else {})})
+    with urllib.request.urlopen(req, timeout=120) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _plex_all(path, params=None, page=500):
+    out, start = [], 0
+    while True:
+        mc = _plex_get(path, {**(params or {}), "X-Plex-Container-Start": start,
+                              "X-Plex-Container-Size": page}).get("MediaContainer", {})
+        batch = mc.get("Metadata") or []
+        out += batch
+        start += len(batch)
+        total = mc.get("totalSize")
+        if not batch or (total is not None and start >= int(total)) or (total is None and len(batch) < page):
+            return out
+
+
+def _plex_ids(item):
+    """TMDB id Plex has matched this movie or show to, if any."""
+    for g in item.get("Guid") or []:
+        kind, _, val = (g.get("id") or "").partition("://")
+        if kind == "tmdb" and val.isdigit():
+            return int(val)
+    m = _re.search(r"themoviedb://(\d+)", item.get("guid") or "")
+    return int(m.group(1)) if m else None
+
+
+def _plex_snapshot(episodes):
+    """Movies and shows (with the episodes you have) from Plex Media Server on this PC."""
+    try:
+        secs = _plex_get("/library/sections").get("MediaContainer", {}).get("Directory", [])
+        movies, shows = [], {}
+        for sec in secs:
+            path = f"/library/sections/{sec['key']}/all"
+            if sec.get("type") == "movie":
+                for it in _plex_all(path, {"includeGuids": 1}):
+                    movies.append({"title": it.get("title") or "", "year": it.get("year"), "tmdb": _plex_ids(it)})
+            elif sec.get("type") == "show" and episodes:
+                local = {}
+                for it in _plex_all(path, {"includeGuids": 1}):
+                    local[it.get("ratingKey")] = {"title": it.get("title") or "", "year": it.get("year"),
+                                                  "tmdb": _plex_ids(it), "eps": set()}
+                for ep in _plex_all(path, {"type": 4}):
+                    s = local.get(ep.get("grandparentRatingKey"))
+                    if s is not None and ep.get("parentIndex") is not None and ep.get("index") is not None:
+                        s["eps"].add((int(ep["parentIndex"]), int(ep["index"])))
+                for s in local.values():  # the same show in two libraries counts once
+                    k = s["tmdb"] or _key(s["title"])
+                    if k in shows:
+                        shows[k]["eps"] |= s["eps"]
+                    else:
+                        shows[k] = s
+        return movies, list(shows.values())
+    except (urllib.error.URLError, OSError, ValueError) as ex:
+        raise RuntimeError(f"Couldn't read your Plex libraries ({ex}). Is Plex Media Server running on this PC?")
+
+
+def _load_ignore():
+    try:
+        with open(SCAN_IGNORE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _each(items, work, label):
+    """Run work(item) for every item, a few at a time, keeping the progress count up to date."""
+    with SCAN_LOCK:
+        SCAN.update(done=0, total=len(items), msg=label)
+
+    def step(it):
+        if SCAN["fatal"]:
+            return None
+        try:
+            return work(it)
+        except TmdbFatal as ex:
+            SCAN["fatal"] = str(ex)
+        except Exception as ex:
+            print(f"[scan] {label}: {ex}")
+        finally:
+            with SCAN_LOCK:
+                SCAN["done"] += 1
+        return None
+
+    with _cf.ThreadPoolExecutor(max_workers=6) as pool:
+        out = list(pool.map(step, items))
+    if SCAN["fatal"]:
+        raise RuntimeError(SCAN["fatal"])
+    return out
+
+
+def _scan_episodes():
+    _, shows = _plex_snapshot(True)
+    today = _dt.date.today().isoformat()
+
+    def work(s):
+        tid = s["tmdb"] or tmdb_search("tv", s["title"], s["year"])
+        info = tid and tmdb_tv(tid)
+        if not info:
+            return {"unchecked": s["title"]}
+        seasons = []
+        for n, count in info["seasons"]:
+            if not n or not count:  # season 0 is specials; skipped
+                continue
+            got = {e for sn, e in s["eps"] if sn == n}
+            if all(e in got for e in range(1, count + 1)):
+                continue
+            aired = [e for e, d in (tmdb_season(tid, n) or []) if e and d and d <= today]
+            miss = sorted(e for e in aired if e not in got)
+            if miss:
+                seasons.append({"season": n, "missing": miss, "whole": not got})
+        if not seasons:
+            return {"ok": True}
+        return {"key": f"tv:{tid}", "title": s["title"], "year": s["year"], "seasons": seasons}
+
+    done = _each(shows, work, "Checking shows")
+    found = [d for d in done if d and d.get("key")]
+    return {"kind": "episodes", "checked": len(shows), "items": sorted(found, key=lambda d: _key(d["title"])),
+            "unchecked": sorted(d["unchecked"] for d in done if d and d.get("unchecked"))}
+
+
+def _scan_collections():
+    movies, _ = _plex_snapshot(False)
+    today = _dt.date.today().isoformat()
+
+    def look(m):
+        mid = m["tmdb"] or tmdb_search("movie", m["title"], m["year"])
+        info = mid and tmdb_movie(mid)
+        if not info:
+            return {"unchecked": m["title"]}
+        return {"mid": mid, "col": info["collection"]}
+
+    looked = _each(movies, look, "Checking movies")
+    have = {d["mid"] for d in looked if d and d.get("mid")}
+    cols = {}
+    for d in looked:
+        if d and d.get("col"):
+            cols[d["col"][0]] = d["col"][1]
+
+    def parts(cid):
+        info = tmdb_collection(cid)
+        if not info:
+            return None
+        mine = [p for p in info["parts"] if p[0] in have]
+        gone = [p for p in info["parts"] if p[0] not in have and p[1]]
+        out = {"key": f"col:{cid}", "title": info["name"] or cols[cid], "have": sorted(p[1] for p in mine),
+               "missing": [{"title": p[1], "year": int(p[2][:4])} for p in sorted(gone, key=lambda p: p[2])
+                           if p[2] and p[2] <= today and p[2][:4].isdigit()],
+               "upcoming": sorted(p[1] for p in gone if not p[2] or p[2] > today)}
+        return out if out["missing"] else None
+
+    found = _each(list(cols), parts, "Checking franchises")
+    return {"kind": "collections", "checked": len(movies),
+            "items": sorted([d for d in found if d], key=lambda d: _key(d["title"])),
+            "unchecked": sorted(d["unchecked"] for d in looked if d and d.get("unchecked"))}
+
+
+def _scan_view(raw):
+    """The saved results minus anything you chose to ignore."""
+    if not raw:
+        return None
+    ign = _load_ignore()
+    return dict(raw, items=[i for i in raw["items"] if i["key"] not in ign],
+                ignored=[{"key": i["key"], "title": i["title"]} for i in raw["items"] if i["key"] in ign])
+
+
+def _scan_thread(what):
+    try:
+        raw = _scan_episodes() if what == "episodes" else _scan_collections()
+        with SCAN_LOCK:
+            SCAN.update(state="done", raw=raw, error="", msg="")
+    except Exception as ex:
+        print(f"[scan] failed: {ex}")
+        with SCAN_LOCK:
+            SCAN.update(state="error", error=str(ex), raw=None, msg="")
+    finally:
+        _tmdb_save()
+
+
+@app.post("/api/scan/start")
+def api_scan_start():
+    what = (request.get_json(force=True) or {}).get("what")
+    if what not in ("episodes", "collections"):
+        abort(400, "Unknown scan.")
+    if not tmdb_key():
+        abort(400, "Add your free TMDB key in ⚙ Settings first (themoviedb.org → Settings → API).")
+    with SCAN_LOCK:
+        if SCAN["state"] == "running":
+            abort(409, "A scan is already running.")
+        SCAN.update(state="running", what=what, done=0, total=0, msg="Reading your Plex libraries", raw=None,
+                    error="", fatal="")
+    threading.Thread(target=_scan_thread, args=(what,), daemon=True).start()
+    return jsonify(ok=True)
+
+
+@app.get("/api/scan/status")
+def api_scan_status():
+    with SCAN_LOCK:
+        s = {k: SCAN[k] for k in ("state", "what", "done", "total", "msg", "error")}
+        raw = SCAN["raw"]
+    return jsonify(dict(s, results=_scan_view(raw)))
+
+
+@app.post("/api/scan/ignore")
+def api_scan_ignore():
+    b = request.get_json(force=True) or {}
+    key, title = str(b.get("key") or ""), str(b.get("title") or "")
+    if not key.startswith(("tv:", "col:")):
+        abort(400, "Bad request.")
+    ign = _load_ignore()
+    if b.get("ignore"):
+        ign[key] = title
+    else:
+        ign.pop(key, None)
+    with open(SCAN_IGNORE_PATH + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(ign, f, indent=1)
+    os.replace(SCAN_IGNORE_PATH + ".tmp", SCAN_IGNORE_PATH)
+    return jsonify(ok=True)
+
+
+@app.get("/api/plex/watchlist")
+def api_plex_watchlist():
+    kind = "tv" if request.args.get("kind") == "tv" else "movie"
+    tok = _plex_token()
+    if not tok:
+        abort(400, "Couldn't find your Plex sign-in on this PC. Put your Plex token in config.json under plex.token.")
+    items, start = [], 0
+    for _ in range(60):
+        url = PLEX_DISCOVER + "/library/sections/watchlist/all?" + urllib.parse.urlencode({
+            "includeCollections": 1, "includeExternalMedia": 1, "type": 2 if kind == "tv" else 1,
+            "X-Plex-Container-Start": start, "X-Plex-Container-Size": 100})
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "application/json", "X-Plex-Token": tok})
+            with urllib.request.urlopen(req, timeout=30, context=_ssl_context()) as r:
+                mc = json.loads(r.read().decode("utf-8", "replace")).get("MediaContainer", {})
+        except Exception as ex:
+            abort(502, f"Couldn't read your Plex Watchlist ({ex}).")
+        batch = mc.get("Metadata") or []
+        items += [{"title": m["title"], "year": m.get("year")} for m in batch if m.get("title")]
+        start += len(batch)
+        if not batch or (mc.get("totalSize") and start >= int(mc["totalSize"])):
+            break
+    return jsonify(items=items)
+
+
+
+# --------------------------------------------------------------------------
 # Self-update. Only replaces the app's own files; never config.json,
 # start.bat or the saved password.
 # update_source in config.json is either "github:owner/repo" or a folder path
@@ -991,7 +1393,7 @@ def api_search_enabled():
 def api_settings_get():
     p, q = CFG.get("prowlarr") or {}, CFG.get("qbittorrent") or {}
     return jsonify(qbit_url=q.get("url") or DEFAULT_QBIT_URL, qbit_user=q.get("username") or "",
-                   prowlarr_url=p.get("url") or "", has_key=bool(p.get("api_key")),
+                   prowlarr_url=p.get("url") or "", has_key=bool(p.get("api_key")), has_tmdb=bool(tmdb_key()),
                    update_source=CFG.get("update_source") or "")
 
 
@@ -1012,12 +1414,20 @@ def api_settings_set():
     raw["prowlarr"]["url"] = _clean_url(body.get("prowlarr_url"), "Prowlarr")
     if body.get("prowlarr_api_key"):
         raw["prowlarr"]["api_key"] = body["prowlarr_api_key"].strip()
+    if body.get("tmdb_key"):
+        raw.setdefault("tmdb", {})["api_key"] = body["tmdb_key"].strip()
     if "update_source" in body:
         raw["update_source"] = (body.get("update_source") or "").strip()
     save_config(raw)
-    for k in ("qbittorrent", "prowlarr", "update_source"):
+    for k in ("qbittorrent", "prowlarr", "tmdb", "update_source"):
         CFG[k] = raw.get(k, "")
     result = {"ok": True}
+    if tmdb_key():
+        try:
+            tmdb_request("configuration")
+            result["tmdb"] = "TMDB key works ✓"
+        except Exception as ex:
+            result["tmdb"] = f"TMDB: {ex}"
     try:
         result["qbit"] = f"qBittorrent {webget.QBit().version()} connected ✓"
     except Exception as ex:

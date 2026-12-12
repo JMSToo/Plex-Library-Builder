@@ -9,3 +9,5 @@ __pycache__/
 resume.json
 wanthave.json
 tools/
+tmdb_cache.json
+scan_ignore.json

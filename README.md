@@ -50,6 +50,14 @@ your qBittorrent username and password.
 - When a torrent finishes, qBittorrent keeps sharing it according to your qBittorrent settings.
   Other peers can see your internet address.
 - **Want list:** compare a Letterboxd or IMDb list with what's in your Plex folders.
+- **Plex Watchlist:** in the Want list, the Watchlist buttons fill in your Plex Watchlist and show which
+  of those you don't have yet. No key needed.
+- **What am I missing?** Scans your Plex libraries and lists episodes missing from the shows you have,
+  and movies missing from franchises you've started (for example, you have 1 and 2 but not 3). It needs a
+  free TMDB key: make a free account at themoviedb.org, open Settings, then API, and paste the **API Key**
+  into ⚙ Settings here. Plex must be running on this PC. Each result has **Find** (searches for it) and
+  **Ignore** (hides it). Shows whose episodes are numbered differently on TMDB, like some anime, can show
+  false gaps, so Ignore them. Only episodes that have already aired count.
 
 ## Use it from another computer at home
 

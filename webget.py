@@ -822,10 +822,16 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 <section><b>Downloads</b><div id="jobs" class="mut">Nothing yet.</div></section>
 
 <details><summary>🎯 Want list: what you don't have yet</summary>
-<div class="row"><input id="wurl" placeholder="Letterboxd or IMDb list address" onkeydown="if(event.key=='Enter')wantCheck()">
+<div class="row"><input id="wurl" placeholder="Letterboxd or IMDb list address" oninput="$('wtext').value=''" onkeydown="if(event.key=='Enter')wantCheck()">
 <select id="wkind" style="flex:0 0 auto"><option value="movie">Movies</option><option value="tv">TV shows</option></select><button onclick="wantCheck()">Check</button></div>
 <textarea id="wtext" rows="4" placeholder="Or paste a list here, one per line, like: The General (1926)"></textarea>
+<div class="row"><button class="sec" onclick="watchlist('movie')">Use my Plex Watchlist: movies</button><button class="sec" onclick="watchlist('tv')">Use my Plex Watchlist: shows</button></div>
 <div id="wsum" class="mut"></div><div id="wres"></div></details>
+
+<details id="scan" ontoggle="if(this.open)scanTick()"><summary>🔎 What am I missing?</summary>
+<div class="mut" style="margin-top:8px">Checks your Plex libraries against TMDB, a free movie and TV database. It needs a free TMDB key in ⚙ Settings, and Plex running on this PC.</div>
+<div class="row"><button onclick="scan('episodes')">Missing episodes</button><button onclick="scan('collections')">Missing franchise entries</button></div>
+<progress id="scanbar" style="display:none;margin-top:10px"></progress><div id="scansum" class="mut"></div><div id="scanres"></div></details>
 
 <details id="settings" ontoggle="if(this.open)loadSettings()"><summary>⚙ Settings</summary>
 <label>qBittorrent Web UI address<div class="row"><input id="qbit_url"></div></label>
@@ -833,6 +839,7 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 <label>qBittorrent password<div class="row"><input id="qbit_password" type="password" autocomplete="new-password" placeholder="Leave empty to keep the saved one"></div></label>
 <label>Prowlarr address (optional)<div class="row"><input id="prowlarr_url" placeholder="http://127.0.0.1:9696"></div></label>
 <label>Prowlarr API key<div class="row"><input id="prowlarr_api_key" type="password" autocomplete="off"></div></label>
+<label>TMDB key, free (for "What am I missing?")<div class="row"><input id="tmdb_key" type="password" autocomplete="off" placeholder="Paste the API Key from themoviedb.org → Settings → API"></div></label>
 <label>Update source (empty turns updates off)<div class="row"><input id="update_source"></div></label>
 <div class="row"><button onclick="saveSettings()">Save</button></div><div class="mut" id="smsg"></div></details>
 <div class="mut" id="ver" style="margin-top:12px"></div>
@@ -889,9 +896,42 @@ function wantShow(){const missing=wantItems.map((x,i)=>[x,i]).filter(([x])=>!x.h
 async function wantHave(i){const x=wantItems[i];try{await api("/api/wantlist/mark",{title:x.title,year:x.year,have:true});x.have=true;wantShow()}catch(e){alert(e.message)}}
 function wantFind(i){const x=wantItems[i];$("q").value=x.title+(x.year&&$("source").value!="archive"?" "+x.year:"");search();$("q").scrollIntoView({behavior:"smooth"})}
 async function loadSettings(){try{const s=await api("/api/settings");for(const k of["qbit_url","qbit_user","prowlarr_url","update_source"])$(k).value=s[k];
-  $("prowlarr_api_key").placeholder=s.has_key?"Leave empty to keep the saved one":""}catch(e){$("smsg").textContent=e.message}}
-async function saveSettings(){$("smsg").textContent="Saving...";const b={};for(const k of["qbit_url","qbit_user","qbit_password","prowlarr_url","prowlarr_api_key","update_source"])b[k]=$(k).value;
-  try{const d=await api("/api/settings",b);$("smsg").textContent=d.qbit;$("qbit_password").value=$("prowlarr_api_key").value="";await indexerOption()}catch(e){$("smsg").textContent=e.message}}
+  $("prowlarr_api_key").placeholder=s.has_key?"Leave empty to keep the saved one":"";
+  $("tmdb_key").placeholder=s.has_tmdb?"Leave empty to keep the saved one":"Paste the API Key from themoviedb.org → Settings → API"}catch(e){$("smsg").textContent=e.message}}
+async function saveSettings(){$("smsg").textContent="Saving...";const b={};for(const k of["qbit_url","qbit_user","qbit_password","prowlarr_url","prowlarr_api_key","tmdb_key","update_source"])b[k]=$(k).value;
+  try{const d=await api("/api/settings",b);$("smsg").textContent=[d.qbit,d.tmdb].filter(Boolean).join(" · ");$("qbit_password").value=$("prowlarr_api_key").value=$("tmdb_key").value="";await indexerOption()}catch(e){$("smsg").textContent=e.message}}
+async function watchlist(kind){$("wsum").textContent="Reading your Plex Watchlist...";$("wres").innerHTML="";
+  try{const d=await api("/api/plex/watchlist?kind="+kind);
+  if(!d.items.length){$("wsum").textContent="Your Plex Watchlist has no "+(kind=="tv"?"shows":"movies")+".";return}
+  $("wkind").value=kind;$("wurl").value="";$("wtext").value=d.items.map(i=>i.title+(i.year?" ("+i.year+")":"")).join("\n");wantCheck()}
+  catch(e){$("wsum").textContent=e.message}}
+function findText(q){const o=$("source").querySelector("[value=indexers]");$("source").value=o?"indexers":"archive";$("q").value=q;search();$("q").scrollIntoView({behavior:"smooth"})}
+let scanPoll,scanData=null;
+async function scan(what){clearTimeout(scanPoll);$("scanres").innerHTML="";$("scansum").textContent="Starting...";
+  try{await api("/api/scan/start",{what});scanTick()}catch(e){$("scansum").textContent=e.message}}
+async function scanTick(){clearTimeout(scanPoll);
+  try{const s=await api("/api/scan/status"),bar=$("scanbar");
+  if(s.state=="running"){bar.style.display="block";bar.max=s.total||1;bar.value=s.done;$("scansum").textContent=(s.msg||"Working")+(s.total?": "+s.done+" of "+s.total:"...");scanPoll=setTimeout(scanTick,1500);return}
+  bar.style.display="none";
+  if(s.state=="error")$("scansum").textContent=s.error;
+  else if(s.state=="done")scanShow(s.results)}catch(e){$("scansum").textContent=e.message}}
+const pad=n=>String(n).padStart(2,"0");
+function epList(a){const o=[];for(let i=0;i<a.length;){let j=i;while(j+1<a.length&&a[j+1]==a[j]+1)j++;o.push(j>i?"E"+a[i]+"–E"+a[j]:"E"+a[i]);i=j+1}return o.join(", ")}
+function scanShow(r){scanData=r;const tv=r.kind=="episodes";
+  let head=tv?(r.items.length?`${r.items.length} of ${r.checked} shows are missing episodes.`:`Nothing missing in ${r.checked} shows.`)
+    :(r.items.length?`${r.items.length} franchises have entries you don't have (checked ${r.checked} movies).`:`No missing franchise entries in ${r.checked} movies.`);
+  if(r.unchecked.length)head+=` ${r.unchecked.length} couldn't be matched on TMDB.`;
+  $("scansum").textContent=head;
+  const rows=r.items.map((x,i)=>tv?
+    `<div class="item"><div><b>${esc(x.title)}</b> <span class="mut">${x.year||""}</span><div class="mut">${x.seasons.map(s=>s.whole?`Season ${s.season}: all ${s.missing.length} episodes`:`Season ${s.season}: ${epList(s.missing)}`).join(" · ")}</div></div><button onclick="scanFindShow(${i})">Find</button><button class="sec" onclick="scanIgnore(${i},true)">Ignore</button></div>`:
+    `<div class="item" style="align-items:flex-start"><div><b>${esc(x.title)}</b><div class="mut">You have ${x.have.length}: ${esc(x.have.join(", "))}</div>${x.missing.map((m,j)=>`<div style="display:flex;gap:8px;align-items:center;margin-top:6px"><span>${esc(m.title)} <span class="mut">${m.year}</span></span><button onclick="findText(scanData.items[${i}].missing[${j}].title+' '+scanData.items[${i}].missing[${j}].year)">Find</button></div>`).join("")}${x.upcoming.length?`<div class="mut" style="margin-top:6px">Not out yet: ${esc(x.upcoming.join(", "))}</div>`:""}</div><button class="sec" onclick="scanIgnore(${i},true)">Ignore</button></div>`).join("");
+  const ign=(r.ignored||[]).length?`<div class="mut" style="margin-top:10px">Ignored: ${r.ignored.map((x,i)=>`${esc(x.title)} <a href="#" onclick="scanIgnore(${i},false);return false">stop ignoring</a>`).join(" · ")}</div>`:"";
+  const un=r.unchecked.length?`<details style="margin-top:10px"><summary class="mut">Couldn't be matched (${r.unchecked.length})</summary><div class="mut">${r.unchecked.map(esc).join(", ")}</div></details>`:"";
+  $("scanres").innerHTML=rows+ign+un}
+function scanFindShow(i){const x=scanData.items[i],s=x.seasons[0];
+  findText(x.title+" S"+pad(s.season)+(!s.whole&&s.missing.length==1?"E"+pad(s.missing[0]):""))}
+async function scanIgnore(i,on){const x=on?scanData.items[i]:scanData.ignored[i];
+  try{await api("/api/scan/ignore",{key:x.key,title:x.title,ignore:on});scanTick()}catch(e){alert(e.message)}}
 async function checkUpdate(){try{const u=await api("/api/update/check");$("upd").style.display=u.available?"block":"none"}catch(e){}}
 async function doUpdate(){if(!confirm("Install the update now? The app restarts itself (takes about 20 seconds). Your settings are kept."))return;
   const back=()=>{$("upd").textContent="Restarting... (about 20s)";const t=setInterval(async()=>{try{const r=await fetch("/api/config",{cache:"no-store"});if(r.ok){clearInterval(t);location.reload()}}catch(e){}},2500)};
