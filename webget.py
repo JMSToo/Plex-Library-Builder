@@ -200,7 +200,7 @@ def search_indexers(q):
         note = [r.get("indexer") or "", core.human(size), f"{seeders} seeders"]
         found.append({"title": r.get("title") or "?", "url": r.get("infoUrl") or "", "link": link,
                       "note": " · ".join(n for n in note if n), "seeders": seeders, "size": size,
-                      "added": _added(r)})
+                      "added": _added(r), "indexer": r.get("indexer") or ""})
     found.sort(key=lambda f: -f["seeders"])
     return found[:100]
 
@@ -836,7 +836,8 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 <section><b>Or search</b>
 <div class="row"><select id="source" style="flex:0 0 auto"><option value="archive">Internet Archive</option><option value="youtube">YouTube</option></select>
 <input id="q" placeholder="Search" onkeydown="if(event.key=='Enter')search()"><button onclick="search()">Search</button></div>
-<div id="sortrow" class="row" style="display:none"><label class="mut" style="margin:0">Sort by <select id="sortby" style="flex:0 0 auto" onchange="sortMode=this.value;renderResults()"><option value="seeders">Most seeders</option><option value="new">Newest first</option><option value="old">Oldest first</option><option value="big">Biggest first</option><option value="small">Smallest first</option></select></label></div>
+<div id="sortrow" class="row" style="display:none"><label class="mut" style="margin:0">Sort by <select id="sortby" style="flex:0 0 auto" onchange="sortMode=this.value;renderResults()"><option value="seeders">Most seeders</option><option value="new">Newest first</option><option value="old">Oldest first</option><option value="big">Biggest first</option><option value="small">Smallest first</option><option value="name">Indexer name A–Z</option></select></label>
+<label class="mut" style="margin:0">Show <select id="indexerby" style="flex:0 0 auto" onchange="indexerFilter=this.value;renderResults()"></select></label></div>
 <div id="results"></div></section>
 
 <section><b>Downloads</b><div id="jobs" class="mut">Nothing yet.</div></section>
@@ -886,14 +887,19 @@ async function indexerOption(){const on=(await api("/api/search_enabled")).enabl
   if(on&&!o)$("source").add(new Option("My indexers (Prowlarr)","indexers"));if(!on&&o)o.remove()}
 async function init(){const c=await api("/api/config");libs=c.libraries;$("lib").innerHTML=libs.map(l=>`<option>${esc(l.name)}</option>`).join("");folders();
   $("ver").textContent="v"+c.version;jobs();checkUpdate();await indexerOption()}
-let sortMode="seeders";
+let sortMode="seeders",indexerFilter="";
 function ago(t){const d=(Date.now()/1000-t)/86400;return d<1?"today":d<30?Math.floor(d)+" days ago":d<365?Math.floor(d/30)+" months ago":(d/365).toFixed(1).replace(".0","")+" years ago"}
 function renderResults(){const sortable=found.length&&found[0].seeders!==undefined;$("sortrow").style.display=sortable?"flex":"none";
   if(sortable){const k={seeders:r=>-r.seeders,new:r=>-r.added,old:r=>r.added||1e12,big:r=>-r.size,small:r=>r.size||1e18}[sortMode];
-  $("sortby").value=sortMode;found.sort((a,b)=>k(a)-k(b)||b.seeders-a.seeders)}
-  $("results").innerHTML=found.map((r,i)=>`<div class="item"><div>${esc(r.title)}<div class="mut">${esc(r.note)}${r.added?" · "+ago(r.added):""}${/^https?:/i.test(r.url)?` · <a href="${esc(r.url)}" target="_blank" rel="noopener">view</a>`:""}</div></div><button onclick="pick(found[${i}].link||found[${i}].url)">Get</button>${r.torrent?`<button class="sec" onclick="pick(found[${i}].torrent)">Torrent</button>`:""}</div>`).join("")||"No results."}
+  $("sortby").value=sortMode;found.sort(sortMode=="name"?(a,b)=>(a.indexer||"~").localeCompare(b.indexer||"~",undefined,{sensitivity:"base"})||b.seeders-a.seeders:(a,b)=>k(a)-k(b)||b.seeders-a.seeders)}
+  const shown=found.map((r,i)=>[r,i]).filter(x=>!indexerFilter||x[0].indexer==indexerFilter);
+  $("results").innerHTML=shown.map(([r,i])=>`<div class="item"><div>${esc(r.title)}<div class="mut">${esc(r.note)}${r.added?" · "+ago(r.added):""}${/^https?:/i.test(r.url)?` · <a href="${esc(r.url)}" target="_blank" rel="noopener">view</a>`:""}</div></div><button onclick="pick(found[${i}].link||found[${i}].url)">Get</button>${r.torrent?`<button class="sec" onclick="pick(found[${i}].torrent)">Torrent</button>`:""}</div>`).join("")||"No results."}
+function indexerList(){const n={};for(const r of found)if(r.indexer)n[r.indexer]=(n[r.indexer]||0)+1;
+  const names=Object.keys(n).sort((a,b)=>a.toLowerCase().localeCompare(b.toLowerCase()));if(!n[indexerFilter])indexerFilter="";
+  $("indexerby").innerHTML=`<option value="">All indexers (${found.length})</option>`+names.map(x=>`<option value="${esc(x)}">${esc(x)} (${n[x]})</option>`).join("");$("indexerby").value=indexerFilter;
+  $("indexerby").parentElement.style.display=names.length>1?"":"none"}
 async function search(){$("results").textContent="Searching...";$("sortrow").style.display="none";
-  try{const d=await api("/api/get/search?"+new URLSearchParams({source:$("source").value,q:$("q").value}));found=d.results;renderResults()}
+  try{const d=await api("/api/get/search?"+new URLSearchParams({source:$("source").value,q:$("q").value}));found=d.results;indexerList();renderResults()}
   catch(e){$("results").textContent=e.message}}
 async function start(url,files){say("Adding...");
   try{await api("/api/get/start",{url,files,library:$("lib").value,folder:$("folder").value,subfolder:$("sub").value,name:$("name").value});
