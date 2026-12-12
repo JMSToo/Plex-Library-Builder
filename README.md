@@ -58,6 +58,9 @@ your qBittorrent username and password.
   into ⚙ Settings here. Plex must be running on this PC. Each result has **Find** (searches for it) and
   **Ignore** (hides it). Shows whose episodes are numbered differently on TMDB, like some anime, can show
   false gaps, so Ignore them. Only episodes that have already aired count.
+- **Search by person:** in the same section, type an actor's or director's name, pick Actor or Director,
+  and it lists their movies and shows that you don't have. Little-known titles are hidden by default, and
+  one-off guest spots and talk-show appearances are left out. Uses the same TMDB key.
 
 ## Use it from another computer at home
 

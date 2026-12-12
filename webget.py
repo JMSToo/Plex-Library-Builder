@@ -831,6 +831,9 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 <details id="scan" ontoggle="if(this.open)scanTick()"><summary>🔎 What am I missing?</summary>
 <div class="mut" style="margin-top:8px">Checks your Plex libraries against TMDB, a free movie and TV database. It needs a free TMDB key in ⚙ Settings, and Plex running on this PC.</div>
 <div class="row"><button onclick="scan('episodes')">Missing episodes</button><button onclick="scan('collections')">Missing franchise entries</button></div>
+<div class="mut" style="margin-top:14px">Or look up one person:</div>
+<div class="row"><input id="pname" placeholder="Actor or director name" onkeydown="if(event.key=='Enter')personFind()"><select id="prole"><option value="acting">Actor</option><option value="directing">Director</option></select><button onclick="personFind()">Search</button></div>
+<div id="pcands"></div><div id="pres"></div>
 <progress id="scanbar" style="display:none;margin-top:10px"></progress><div id="scansum" class="mut"></div><div id="scanres"></div></details>
 
 <details id="settings" ontoggle="if(this.open)loadSettings()"><summary>⚙ Settings</summary>
@@ -932,6 +935,24 @@ function scanFindShow(i){const x=scanData.items[i],s=x.seasons[0];
   findText(x.title+" S"+pad(s.season)+(!s.whole&&s.missing.length==1?"E"+pad(s.missing[0]):""))}
 async function scanIgnore(i,on){const x=on?scanData.items[i]:scanData.ignored[i];
   try{await api("/api/scan/ignore",{key:x.key,title:x.title,ignore:on});scanTick()}catch(e){alert(e.message)}}
+let personData=null;
+async function personFind(){$("pres").innerHTML="";$("pcands").innerHTML="";$("scansum").textContent="Looking up...";
+  try{const d=await api("/api/person/search?q="+encodeURIComponent($("pname").value));
+  $("scansum").textContent=d.people.length?"":"Nobody found with that name.";
+  if(d.people.length==1){personPick(d.people[0].id,d.people[0].name);return}
+  $("pcands").innerHTML=d.people.map(p=>`<div class="item"><div><b>${esc(p.name)}</b> <span class="mut">${esc(p.dept)}</span><div class="mut">${esc(p.known.join(", "))}</div></div><button onclick="personPick(${p.id},'${esc(p.name).replace(/'/g,"&#39;")}')">Choose</button></div>`).join("")}
+  catch(e){$("scansum").textContent=e.message}}
+async function personPick(id,name){$("pcands").innerHTML="";$("pres").innerHTML="";$("scansum").textContent="Checking "+name+" against your Plex...";
+  try{personData=await api("/api/person/credits?id="+id+"&role="+$("prole").value);personData.name=name;personShow();$("scansum").textContent=""}
+  catch(e){$("scansum").textContent=e.message}}
+function personShow(){const d=personData;if(!d)return;const hide=$("pobscure")?$("pobscure").checked:true,keep=c=>!hide||c.votes>=20;
+  const row=(c,i)=>`<div class="item"><div><b>${esc(c.title)}</b> <span class="mut">${c.year||""}${c.kind=="tv"?" · show, "+c.eps+" episodes":""}</span></div><button onclick="findText(personData.missing[${i}].title+' '+(personData.missing[${i}].year||''))">Find</button></div>`;
+  const miss=d.missing.map((c,i)=>[c,i]).filter(x=>keep(x[0])),hv=d.have.filter(keep);
+  const part=k=>miss.filter(x=>x[0].kind==k).map(x=>row(x[0],x[1])).join("");
+  $("pres").innerHTML=`<div style="margin-top:10px"><b>${esc(d.name)}</b>: you have ${hv.length}, missing ${miss.length}.</div>
+<label class="mut" style="display:block;margin:6px 0"><input type="checkbox" id="pobscure" ${hide?"checked":""} onchange="personShow()"> Hide little-known titles</label>
+${miss.some(x=>x[0].kind=="movie")?"<div class='mut'>Movies you're missing</div>"+part("movie"):""}${miss.some(x=>x[0].kind=="tv")?"<div class='mut' style='margin-top:8px'>Shows you're missing</div>"+part("tv"):""}
+${hv.length?`<details style="margin-top:10px"><summary class="mut">What you already have (${hv.length})</summary><div class="mut">${hv.map(c=>esc(c.title)+(c.year?" ("+c.year+")":"")).join(", ")}</div></details>`:""}`}
 async function checkUpdate(){try{const u=await api("/api/update/check");$("upd").style.display=u.available?"block":"none"}catch(e){}}
 async function doUpdate(){if(!confirm("Install the update now? The app restarts itself (takes about 20 seconds). Your settings are kept."))return;
   const back=()=>{$("upd").textContent="Restarting... (about 20s)";const t=setInterval(async()=>{try{const r=await fetch("/api/config",{cache:"no-store"});if(r.ok){clearInterval(t);location.reload()}}catch(e){}},2500)};

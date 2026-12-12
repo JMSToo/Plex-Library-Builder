@@ -909,7 +909,7 @@ def _plex_ids(item):
     return int(m.group(1)) if m else None
 
 
-def _plex_snapshot(episodes):
+def _plex_snapshot(episodes, want_shows=False):
     """Movies and shows (with the episodes you have) from Plex Media Server on this PC."""
     try:
         secs = _plex_get("/library/sections").get("MediaContainer", {}).get("Directory", [])
@@ -919,12 +919,12 @@ def _plex_snapshot(episodes):
             if sec.get("type") == "movie":
                 for it in _plex_all(path, {"includeGuids": 1}):
                     movies.append({"title": it.get("title") or "", "year": it.get("year"), "tmdb": _plex_ids(it)})
-            elif sec.get("type") == "show" and episodes:
+            elif sec.get("type") == "show" and (episodes or want_shows):
                 local = {}
                 for it in _plex_all(path, {"includeGuids": 1}):
                     local[it.get("ratingKey")] = {"title": it.get("title") or "", "year": it.get("year"),
                                                   "tmdb": _plex_ids(it), "eps": set()}
-                for ep in _plex_all(path, {"type": 4}):
+                for ep in (_plex_all(path, {"type": 4}) if episodes else []):
                     s = local.get(ep.get("grandparentRatingKey"))
                     if s is not None and ep.get("parentIndex") is not None and ep.get("index") is not None:
                         s["eps"].add((int(ep["parentIndex"]), int(ep["index"])))
@@ -1100,6 +1100,93 @@ def api_scan_ignore():
         json.dump(ign, f, indent=1)
     os.replace(SCAN_IGNORE_PATH + ".tmp", SCAN_IGNORE_PATH)
     return jsonify(ok=True)
+
+
+# --------------------------------------------------------------------------
+# Search by person: everything an actor or director has made that you don't have.
+# --------------------------------------------------------------------------
+
+_NOISE_GENRES = {10767, 10763, 10764}  # talk shows, news, reality: mostly "appeared as themselves"
+_SELF_RE = _re.compile(r"\b(self|himself|herself|themselves|archive|uncredited|voice \(uncredited\))\b", _re.I)
+
+
+@app.get("/api/person/search")
+def api_person_search():
+    q = (request.args.get("q") or "").strip()
+    if not q:
+        abort(400, "Type a name first.")
+    try:
+        data = tmdb_request("search/person", {"query": q}) or {}
+    except TmdbFatal as ex:
+        abort(400, str(ex))
+    except RuntimeError as ex:
+        abort(502, str(ex))
+    people = [{"id": p["id"], "name": p.get("name") or "", "dept": p.get("known_for_department") or "",
+               "known": [k.get("title") or k.get("name") or "" for k in (p.get("known_for") or [])][:3]}
+              for p in (data.get("results") or [])[:6] if p.get("id")]
+    return jsonify(people=people)
+
+
+def _person_credits(pid, role):
+    """Their movies and shows as [{kind, id, title, year, votes}], most-seen first."""
+    data = _tmdb_cached(f"person/{pid}/credits", 86400, lambda: tmdb_request(f"person/{pid}/combined_credits"))
+    if not data:
+        return None
+    today = _dt.date.today().isoformat()
+    found = {}
+    if role == "directing":
+        rows = [c for c in data.get("crew") or [] if c.get("job") == "Director"]
+        min_eps = 2
+    else:
+        rows = [c for c in data.get("cast") or []
+                if not _SELF_RE.search(c.get("character") or "") and not (_NOISE_GENRES & set(c.get("genre_ids") or []))]
+        min_eps = 3
+    for c in rows:
+        kind = "tv" if c.get("media_type") == "tv" else "movie"
+        title = c.get("title") or c.get("name") or ""
+        date = c.get("release_date") or c.get("first_air_date") or ""
+        if not c.get("id") or not title or not date or date > today:
+            continue  # unreleased or no date yet
+        if kind == "tv" and (c.get("episode_count") or 0) < min_eps:
+            continue
+        found[(kind, c["id"])] = {"kind": kind, "id": c["id"], "title": title,
+                                  "year": int(date[:4]) if date[:4].isdigit() else None,
+                                  "votes": c.get("vote_count") or 0, "eps": c.get("episode_count") or 0}
+    return sorted(found.values(), key=lambda x: -x["votes"])
+
+
+@app.get("/api/person/credits")
+def api_person_credits():
+    try:
+        pid = int(request.args.get("id", ""))
+    except ValueError:
+        abort(400, "Bad request.")
+    role = "directing" if request.args.get("role") == "directing" else "acting"
+    try:
+        credits = _person_credits(pid, role)
+    except TmdbFatal as ex:
+        abort(400, str(ex))
+    except RuntimeError as ex:
+        abort(502, str(ex))
+    if credits is None:
+        abort(404, "TMDB doesn't have that person.")
+    try:
+        movies, shows = _plex_snapshot(False, True)
+    except RuntimeError as ex:
+        abort(502, str(ex))
+    own = {"movie": movies, "tv": shows}
+    ids = {k: {i["tmdb"] for i in v if i["tmdb"]} for k, v in own.items()}
+    names = {k: {(_key(i["title"]), i["year"]) for i in v} for k, v in own.items()}
+
+    def owned(c):
+        if c["id"] in ids[c["kind"]]:
+            return True
+        # Plex items it couldn't match to TMDB: fall back on the same title in the same year (give or take one)
+        return any((_key(c["title"]), y) in names[c["kind"]] for y in (c["year"], (c["year"] or 0) - 1, (c["year"] or 0) + 1))
+
+    have = [c for c in credits if owned(c)]
+    missing = [c for c in credits if not owned(c)]
+    return jsonify(have=have, missing=missing)
 
 
 @app.get("/api/plex/watchlist")
