@@ -978,23 +978,28 @@ def _each(items, work, label):
 
 
 def _show_status(s, today, ttl=86400):
-    """One show: which aired episodes are missing, and whether it's still airing."""
+    """One show: which aired episodes are missing, whether it's still airing, and every season's episodes."""
     tid = s["tmdb"] or tmdb_search("tv", s["title"], s["year"])
     info = tid and tmdb_tv(tid, ttl)
     if not info:
         return {"unchecked": s["title"]}
-    seasons = []
+    seasons, every = [], []
     for n, count in info["seasons"]:
         if not n or not count:  # season 0 is specials; skipped
             continue
         got = {e for sn, e in s["eps"] if sn == n}
         if all(e in got for e in range(1, count + 1)):
+            every.append({"season": n, "count": count, "complete": True})
             continue
-        aired = [e for e, d in (tmdb_season(tid, n, ttl) or []) if e and d and d <= today]
+        detail = tmdb_season(tid, n, ttl) or []
+        aired = [e for e, d in detail if e and d and d <= today]
         miss = sorted(e for e in aired if e not in got)
+        total = max([count] + [e for e, _ in detail if e])
+        every.append({"season": n, "count": total, "have": sorted(e for e in got if e <= total), "missing": miss,
+                      "unaired": [e for e in range(1, total + 1) if e not in got and e not in miss]})
         if miss:
             seasons.append({"season": n, "missing": miss, "whole": not got})
-    return {"key": f"tv:{tid}", "title": s["title"], "year": s["year"], "seasons": seasons,
+    return {"key": f"tv:{tid}", "title": s["title"], "year": s["year"], "seasons": seasons, "all": every,
             "airing": info["status"] == "Returning Series" or bool(info["next"]), "next": info["next"]}
 
 

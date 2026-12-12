@@ -64,6 +64,10 @@ your qBittorrent username and password.
   into ⚙ Settings here. Plex must be running on this PC. Each result has **Find** (searches for it) and
   **Ignore** (hides it). Shows whose episodes are numbered differently on TMDB, like some anime, can show
   false gaps, so Ignore them. Only episodes that have already aired count.
+- **Find everything missing:** **Find all** on a show searches for every missing episode and season at once and
+  merges the results into one list (each result says which episode it was found for). Open **Every episode**
+  on a show to see each season laid out: bright buttons are missing, dim ones you have, faint ones haven't
+  aired yet. Click any episode to search for it, or **Search whole season** to look for a season pack.
 - **Airing and pinned shows:** shows that are still airing get an **Airing** tag and the date of the next
   episode. **Pin** a show (or pin all the airing ones at once) and it moves to a **Pinned shows** list that
   is re-checked with fresh data every 6 hours while the app is running, or any time you press Check now.
