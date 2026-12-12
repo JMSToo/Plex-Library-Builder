@@ -979,7 +979,7 @@ function missBlock(x,src,i){return x.seasons.map(s=>{
   return `<div class="mut">${lab} ${pack}</div>`}).join("")+epGrid(x,src,i)}
 function epGrid(x,src,i){if(!x.all||!x.all.length)return"";
   const btn=(S,e,kind)=>`<button class="${kind=="miss"?"":"sec"}" title="S${pad(S)}E${pad(e)}: ${kind=="miss"?"missing":kind=="un"?"not aired yet":"you have it"}" style="${chipCss};min-width:34px;${kind=="have"?"opacity:.4":kind=="un"?"opacity:.25;border:1px dashed #8793aa":""}" onclick="fq('${src}',${i},${S},${e})">${pad(e)}</button>`;
-  return `<details style="margin-top:6px"><summary class="mut">Every episode</summary><div class="mut" style="margin:4px 0">Bright = missing, dim = you have it, faint = not aired yet. Click any episode to search for it.</div>`+x.all.map(s=>{
+  return `<details style="margin-top:6px"><summary class="mut">Every episode</summary>`+x.all.map(s=>{
     const m=new Set(s.missing||[]),u=new Set(s.unaired||[]);
     let cells="";for(let e=1;e<=s.count;e++)cells+=btn(s.season,e,s.complete?"have":m.has(e)?"miss":u.has(e)?"un":"have");
     return `<div style="margin-top:6px"><span class="mut">Season ${s.season}</span> <button class="sec" style="${chipCss}" onclick="fq('${src}',${i},${s.season},0)">Search whole season</button><div>${cells}</div></div>`}).join("")+`</details>`}
