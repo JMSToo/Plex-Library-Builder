@@ -1049,12 +1049,13 @@ async function pinLoad(){clearTimeout(pinTimer);
 async function pinRefresh(){try{await api("/api/pinned/refresh",{});pinLoad()}catch(e){$("scansum").textContent=e.message}}
 async function pinSet(key,title,pin){try{await api("/api/scan/pin",{key,title,pin});pinLoad();if(scanData)scanTick()}catch(e){alert(e.message)}}
 async function pinAll(){for(const x of scanData.items)if(x.airing&&!x.pinned)await api("/api/scan/pin",{key:x.key,title:x.title,pin:true});pinLoad();scanTick()}
-let disco={items:[],page:0,pages:0,plex:true,busy:false};
+let disco={items:[],page:0,pages:0,plex:true,busy:false,open:{},eps:{}};
+const grid=x=>x.kind=="tv"&&(x.id||x.eps>0);
 function discoLists(){const k=$("dkind").value,o=k=="anime"?[["trending","Trending this week"],["new","This season"],["upcoming","Coming soon"],["popular","Most popular ever"],["top","Top rated"]]:
     [["trending","Trending this week"],["popular","Popular right now"],["new",k=="movie"?"New releases (last 3 months)":"New (last 6 months)"],["top","Top rated"]];
   const cur=$("dlist").value;$("dlist").innerHTML=o.map(x=>`<option value="${x[0]}">${x[1]}</option>`).join("");if(o.some(x=>x[0]==cur))$("dlist").value=cur}
 async function discoLoad(more){if(disco.busy)return;disco.busy=true;
-  if(!more){disco.items=[];disco.page=0;$("dres").textContent="Loading...";$("dmore").style.display="none"}
+  if(!more){disco.items=[];disco.open={};disco.eps={};disco.page=0;$("dres").textContent="Loading...";$("dmore").style.display="none"}
   try{let tries=0;
     do{const d=await api("/api/discover?"+new URLSearchParams({kind:$("dkind").value,list:$("dlist").value,page:disco.page+1}));
       disco.items=disco.items.concat(d.items);disco.page=d.page;disco.pages=d.pages;disco.plex=d.plex;tries++}
@@ -1063,8 +1064,24 @@ async function discoLoad(more){if(disco.busy)return;disco.busy=true;
   disco.busy=false}
 function discoShow(){const hide=$("dhide").checked&&disco.plex,rows=disco.items.map((x,i)=>[x,i]).filter(r=>!(hide&&r[0].owned));
   $("dhide").parentElement.style.display=disco.plex?"block":"none";
-  $("dres").innerHTML=rows.map(([x,i])=>`<div class="item"><div><b>${esc(x.title)}</b> <span class="mut">${x.year||""}${x.rating?" · ★ "+x.rating:""}</span><div class="mut">${esc(x.overview)}</div></div>${x.owned?`<span class="mut">You have it</span>`:`<button onclick="discoFind(${i})">Find</button>`}</div>`).join("")||(disco.items.length?"You already have everything on this page.":"Nothing found.");
+  $("dres").innerHTML=rows.map(([x,i])=>`<div class="item"><div><b>${esc(x.title)}</b> <span class="mut">${x.year||""}${x.rating?" · ★ "+x.rating:""}</span><div class="mut">${esc(x.overview)}</div>${disco.open[i]?discoPanel(i):""}</div>${x.owned?`<span class="mut">You have it</span>`:grid(x)?`<button onclick="discoToggle(${i})">Find ${disco.open[i]?"▴":"▾"}</button>`:`<button onclick="discoFind(${i})">Find</button>`}</div>`).join("")||(disco.items.length?"You already have everything on this page.":"Nothing found.");
   $("dmore").style.display=disco.page<disco.pages?"block":"none"}
+async function discoToggle(i){const x=disco.items[i];disco.open[i]=!disco.open[i];
+  if(disco.open[i]&&!disco.eps[i]){
+    if(x.id){disco.eps[i]=null;discoShow();
+      try{disco.eps[i]={seasons:(await api("/api/discover/seasons?id="+x.id)).seasons}}catch(e){disco.eps[i]={error:e.message}}}
+    else disco.eps[i]={anime:true,seasons:[{season:1,count:x.eps,unaired:Array.from({length:Math.max(0,x.eps-x.aired)},(_,k)=>x.aired+1+k)}]}}
+  discoShow()}
+function discoPanel(i){const x=disco.items[i],d=disco.eps[i];
+  if(!d)return`<div class="mut">Loading...</div>`;if(d.error)return`<div class="mut">${esc(d.error)} <button class="sec" onclick="disco.eps[${i}]=null;disco.open[${i}]=false;discoToggle(${i})">Try again</button></div>`;
+  const cell=(s,e,un)=>`<button class="${un?"sec":""}" title="${d.anime?"Episode "+e:"S"+pad(s.season)+"E"+pad(e)}${un?": not aired yet":""}" style="${chipCss};min-width:34px;${un?"opacity:.25;border:1px dashed #8793aa":""}" onclick="discoSearch(${i},${s.season},${e})">${pad(e)}</button>`;
+  return `<div style="margin-top:6px"><button class="sec" style="${chipCss}" onclick="discoSearch(${i},0,0)">Search the show</button></div>`+d.seasons.map(s=>{
+    const un=new Set(s.unaired);let cells="";for(let e=1;e<=s.count;e++)cells+=cell(s,e,un.has(e));
+    return `<div style="margin-top:6px"><span class="mut">${d.anime?"Episodes":"Season "+s.season}</span> <button class="sec" style="${chipCss}" onclick="discoSearch(${i},${s.season},0)">${d.anime?"Search batch":"Search whole season"}</button><div>${cells}</div></div>`}).join("")}
+function discoSearch(i,s,e){const x=disco.items[i],anime=disco.eps[i]&&disco.eps[i].anime;
+  if(!s&&!e)return findMany(x.title,[{q:x.title,label:"show"}]);
+  if(anime)return findMany(x.title,e?[{q:x.title+" "+pad(e),label:"E"+pad(e)}]:[{q:x.title+" batch",label:"batch"}]);
+  const L="S"+pad(s)+(e?"E"+pad(e):"");findMany(x.title,[{q:x.title+" "+L,label:L+(e?"":" pack")}])}
 function discoFind(i){const x=disco.items[i],k=$("dkind").value;
   findText(k=="movie"?x.title+(x.year?" "+x.year:""):k=="tv"?x.title+" S01":x.title)}
 async function checkUpdate(){try{const u=await api("/api/update/check");$("upd").style.display=u.available?"block":"none"}catch(e){}}

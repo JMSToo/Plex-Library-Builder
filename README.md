@@ -74,7 +74,9 @@ your qBittorrent username and password.
 - **What's popular:** browse trending, popular, new and top-rated movies and TV shows from TMDB (uses your
   TMDB key), and anime from AniList (no key needed): trending this week, this season, coming soon, most
   popular and top rated. Ones you already have in Plex are hidden (or marked, if you untick the box), and
-  **Find** searches for the rest. If a list fails to load, press Try again.
+  **Find** on a movie searches for it right away. On a TV show or anime it opens a dropdown with
+  every season and episode: click an episode to search for it, or Search whole season (Search batch for anime)
+  for a pack. Faint buttons haven't aired yet. If a list fails to load, press Try again.
 - **Search by person:** in the same section, type an actor's or director's name, pick Actor or Director,
   and it lists their movies and shows that you don't have. Little-known titles are hidden by default, and
   one-off guest spots and talk-show appearances are left out. Uses the same TMDB key.

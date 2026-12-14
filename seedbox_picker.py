@@ -1368,7 +1368,8 @@ _ANILIST_QUERY = """query ($page: Int, $perPage: Int, $sort: [MediaSort], $seaso
     pageInfo { lastPage hasNextPage }
     media(type: ANIME, isAdult: false, format_in: [TV, TV_SHORT, MOVIE, OVA, ONA], sort: $sort, season: $season,
           seasonYear: $seasonYear, status: $status, popularity_greater: $minPop) {
-      id idMal title { romaji english } synonyms format seasonYear startDate { year } averageScore popularity description(asHtml: false)
+      id idMal title { romaji english } synonyms format status episodes nextAiringEpisode { episode } seasonYear startDate { year }
+      averageScore popularity description(asHtml: false)
     }
   }
 }"""
@@ -1407,7 +1408,10 @@ def _anilist_item(m):
         if t and t != title and t not in alt:
             alt.append(t)
     text = _re.sub(r"<[^>]+>", " ", (m.get("description") or "").replace("<br>", " "))
+    nxt = (m.get("nextAiringEpisode") or {}).get("episode")
+    aired = nxt - 1 if nxt else (m.get("episodes") or 0) if m.get("status") == "FINISHED" else 0
     return {"id": 0, "kind": "movie" if m.get("format") == "MOVIE" else "tv", "title": title, "alt": alt[:6],
+            "eps": 0 if m.get("format") == "MOVIE" else m.get("episodes") or aired, "aired": aired,
             "year": m.get("seasonYear") or (m.get("startDate") or {}).get("year"),
             "rating": round((m.get("averageScore") or 0) / 10, 1), "votes": m.get("popularity") or 0,
             "overview": _re.sub(r"\s+", " ", text).strip()[:240]}
@@ -1432,6 +1436,33 @@ def _discover_anime(which, page):
         return {"items": [i for i in map(_anilist_item, pg.get("media") or []) if i],
                 "pages": min(int((pg.get("pageInfo") or {}).get("lastPage") or 1), 20)}
     return _tmdb_cached(f"anilist/{which}/{page}/{today}", 3600, fetch)
+
+
+@app.get("/api/discover/seasons")
+def api_discover_seasons():
+    """Every season of a TMDB show, with which of its episodes haven't aired yet."""
+    try:
+        tid = int(request.args.get("id", ""))
+        info = tmdb_tv(tid)
+        if not info:
+            abort(404, "TMDB doesn't have that show.")
+        today = _dt.date.today().isoformat()
+        rows = [(n, c) for n, c in info["seasons"] if n and c][:30]
+
+        def one(row):
+            n, count = row
+            detail = tmdb_season(tid, n) or []
+            aired = {e for e, d in detail if e and d and d <= today}
+            total = max([count] + [e for e, _ in detail if e])
+            return {"season": n, "count": total, "unaired": [e for e in range(1, total + 1) if e not in aired]}
+        with _cf.ThreadPoolExecutor(max_workers=6) as pool:
+            return jsonify(seasons=list(pool.map(one, rows)))
+    except ValueError:
+        abort(400, "Bad request.")
+    except TmdbFatal as ex:
+        abort(400, str(ex))
+    except RuntimeError as ex:
+        abort(502, str(ex))
 
 
 @app.get("/api/discover")
