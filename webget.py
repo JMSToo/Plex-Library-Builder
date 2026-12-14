@@ -850,6 +850,13 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 <div class="row"><button class="sec" onclick="watchlist('movie')">Use my Plex Watchlist: movies</button><button class="sec" onclick="watchlist('tv')">Use my Plex Watchlist: shows</button></div>
 <div id="wsum" class="mut"></div><div id="wres"></div></details>
 
+<details id="disc"><summary>🔥 What's popular</summary>
+<div class="mut" style="margin-top:8px">Trending and new movies, shows and anime from TMDB, with the ones you already have marked. Uses your TMDB key from ⚙ Settings.</div>
+<div class="row"><select id="dkind" style="flex:0 0 auto" onchange="discoLists();discoLoad(false)"><option value="movie">Movies</option><option value="tv">TV shows</option><option value="anime">Anime</option></select>
+<select id="dlist" style="flex:0 0 auto" onchange="discoLoad(false)"></select></div>
+<label class="mut" style="display:block;margin:6px 0"><input type="checkbox" id="dhide" checked onchange="discoShow()"> Hide ones I already have</label>
+<div id="dres"></div><button class="sec" id="dmore" style="display:none;margin-top:8px" onclick="discoLoad(true)">Show more</button></details>
+
 <details id="scan" ontoggle="if(this.open){scanTick();pinLoad()}"><summary>🔎 What am I missing?</summary>
 <div class="mut" style="margin-top:8px">Checks your Plex libraries against TMDB, a free movie and TV database. It needs a free TMDB key in ⚙ Settings, and Plex running on this PC.</div>
 <div class="row"><button onclick="scan('episodes')">Missing episodes</button><button onclick="scan('collections')">Missing franchise entries</button></div>
@@ -1042,11 +1049,30 @@ async function pinLoad(){clearTimeout(pinTimer);
 async function pinRefresh(){try{await api("/api/pinned/refresh",{});pinLoad()}catch(e){$("scansum").textContent=e.message}}
 async function pinSet(key,title,pin){try{await api("/api/scan/pin",{key,title,pin});pinLoad();if(scanData)scanTick()}catch(e){alert(e.message)}}
 async function pinAll(){for(const x of scanData.items)if(x.airing&&!x.pinned)await api("/api/scan/pin",{key:x.key,title:x.title,pin:true});pinLoad();scanTick()}
+let disco={items:[],page:0,pages:0,plex:true,busy:false};
+function discoLists(){const k=$("dkind").value,o=[["trending","Trending this week"],["popular","Popular right now"],["new",k=="movie"?"New releases (last 3 months)":"New (last 6 months)"],["top","Top rated"]].filter(x=>!(k=="anime"&&x[0]=="trending"));
+  const cur=$("dlist").value;$("dlist").innerHTML=o.map(x=>`<option value="${x[0]}">${x[1]}</option>`).join("");if(o.some(x=>x[0]==cur))$("dlist").value=cur}
+async function discoLoad(more){if(disco.busy)return;disco.busy=true;
+  if(!more){disco.items=[];disco.page=0;$("dres").textContent="Loading...";$("dmore").style.display="none"}
+  try{let tries=0;
+    do{const d=await api("/api/discover?"+new URLSearchParams({kind:$("dkind").value,list:$("dlist").value,page:disco.page+1}));
+      disco.items=disco.items.concat(d.items);disco.page=d.page;disco.pages=d.pages;disco.plex=d.plex;tries++}
+    while($("dhide").checked&&disco.plex&&disco.page<disco.pages&&tries<4&&disco.items.filter(x=>!x.owned).length<12);
+    discoShow()}catch(e){$("dres").textContent=e.message}
+  disco.busy=false}
+function discoShow(){const hide=$("dhide").checked&&disco.plex,rows=disco.items.map((x,i)=>[x,i]).filter(r=>!(hide&&r[0].owned));
+  $("dhide").parentElement.style.display=disco.plex?"block":"none";
+  $("dres").innerHTML=rows.map(([x,i])=>`<div class="item"><div><b>${esc(x.title)}</b> <span class="mut">${x.year||""}${x.rating?" · ★ "+x.rating:""}</span><div class="mut">${esc(x.overview)}</div></div>${x.owned?`<span class="mut">You have it</span>`:`<button onclick="discoFind(${i})">Find</button>`}</div>`).join("")||(disco.items.length?"You already have everything on this page.":"Nothing found.");
+  $("dmore").style.display=disco.page<disco.pages?"block":"none"}
+function discoFind(i){const x=disco.items[i],k=$("dkind").value;
+  findText(k=="movie"?x.title+(x.year?" "+x.year:""):k=="tv"?x.title+" S01":x.title)}
 async function checkUpdate(){try{const u=await api("/api/update/check");$("upd").style.display=u.available?"block":"none"}catch(e){}}
 async function doUpdate(){if(!confirm("Install the update now? The app restarts itself (takes about 20 seconds). Your settings are kept."))return;
   const back=()=>{$("upd").textContent="Restarting... (about 20s)";const t=setInterval(async()=>{try{const r=await fetch("/api/config",{cache:"no-store"});if(r.ok){clearInterval(t);location.reload()}}catch(e){}},2500)};
   try{const r=await api("/api/update/apply",{});if(r.deferred){$("upd").textContent="Update will install when the current download finishes";return}back()}
   catch(e){if(e instanceof TypeError)back();else alert(e.message)}}
+discoLists();
+$("disc").addEventListener("toggle",()=>{if($("disc").open&&!disco.items.length)discoLoad(false)});
 init().catch(e=>say(e.message));
 setInterval(checkUpdate,15*60*1000);
 </script></body></html>"""

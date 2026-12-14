@@ -1183,15 +1183,7 @@ def api_person_credits():
         movies, shows = _plex_snapshot(False, True)
     except RuntimeError as ex:
         abort(502, str(ex))
-    own = {"movie": movies, "tv": shows}
-    ids = {k: {i["tmdb"] for i in v if i["tmdb"]} for k, v in own.items()}
-    names = {k: {(_key(i["title"]), i["year"]) for i in v} for k, v in own.items()}
-
-    def owned(c):
-        if c["id"] in ids[c["kind"]]:
-            return True
-        # Plex items it couldn't match to TMDB: fall back on the same title in the same year (give or take one)
-        return any((_key(c["title"]), y) in names[c["kind"]] for y in (c["year"], (c["year"] or 0) - 1, (c["year"] or 0) + 1))
+    owned = _owner(movies, shows)
 
     have = [c for c in credits if owned(c)]
     missing = [c for c in credits if not owned(c)]
@@ -1304,6 +1296,95 @@ def guess_kind(title="", url=""):
 @app.get("/api/get/guess")
 def api_get_guess():
     return jsonify(guess_kind(request.args.get("title") or "", request.args.get("url") or ""))
+
+
+# --------------------------------------------------------------------------
+# What's popular: trending and new movies, shows and anime from TMDB, with the ones you have marked.
+# --------------------------------------------------------------------------
+
+_PLEX_CACHE = {"at": 0, "data": None}
+
+
+def _plex_have(max_age=300):
+    """Your Plex movies and shows (no episodes), remembered for a few minutes."""
+    if _PLEX_CACHE["data"] is None or time.time() - _PLEX_CACHE["at"] > max_age:
+        _PLEX_CACHE.update(data=_plex_snapshot(False, True), at=time.time())
+    return _PLEX_CACHE["data"]
+
+
+def _owner(movies, shows):
+    """owned({"kind", "id", "title", "year"}) -> True if that movie or show is in your Plex."""
+    own = {"movie": movies, "tv": shows}
+    ids = {k: {i["tmdb"] for i in v if i["tmdb"]} for k, v in own.items()}
+    names = {k: {(_key(i["title"]), i["year"]) for i in v} for k, v in own.items()}
+
+    def owned(c):
+        if c["id"] in ids[c["kind"]]:
+            return True
+        # Plex items it couldn't match to TMDB: fall back on the same title in the same year (give or take one)
+        return any((_key(c["title"]), y) in names[c["kind"]] for y in (c["year"], (c["year"] or 0) - 1, (c["year"] or 0) + 1))
+    return owned
+
+
+def _discover_page(kind, which, page):
+    today = _dt.date.today()
+    ago = lambda days: (today - _dt.timedelta(days=days)).isoformat()
+    anime = {"with_genres": 16, "with_original_language": "ja"}
+    if kind == "movie":
+        path, params = {
+            "trending": ("trending/movie/week", {}),
+            "popular": ("movie/popular", {}),
+            "new": ("discover/movie", {"sort_by": "popularity.desc", "primary_release_date.gte": ago(90),
+                                       "primary_release_date.lte": today.isoformat(), "vote_count.gte": 10}),
+            "top": ("movie/top_rated", {})}[which]
+    else:
+        base = anime if kind == "anime" else {}
+        path, params = {
+            "trending": ("trending/tv/week", {}) if kind == "tv" else ("discover/tv", dict(base, sort_by="popularity.desc")),
+            "popular": ("tv/popular", {}) if kind == "tv" else ("discover/tv", dict(base, sort_by="popularity.desc")),
+            "new": ("discover/tv", dict(base, sort_by="popularity.desc", **{"first_air_date.gte": ago(180),
+                                                                           "first_air_date.lte": today.isoformat()})),
+            "top": ("tv/top_rated", {}) if kind == "tv" else ("discover/tv", dict(base, sort_by="vote_average.desc",
+                                                                                  **{"vote_count.gte": 200}))}[which]
+    key = "movie" if kind == "movie" else "tv"
+
+    def fetch():
+        d = tmdb_request(path, dict(params, page=page)) or {}
+        items = []
+        for r in d.get("results") or []:
+            title = r.get("title") or r.get("name") or ""
+            date = r.get("release_date") or r.get("first_air_date") or ""
+            if r.get("id") and title:
+                items.append({"id": r["id"], "kind": key, "title": title, "year": int(date[:4]) if date[:4].isdigit() else None,
+                              "rating": round(r.get("vote_average") or 0, 1), "votes": r.get("vote_count") or 0,
+                              "overview": (r.get("overview") or "")[:240]})
+        return {"items": items, "pages": min(int(d.get("total_pages") or 1), 20)}
+    return _tmdb_cached(f"disc/{kind}/{which}/{page}/{today}", 3600, fetch)
+
+
+@app.get("/api/discover")
+def api_discover():
+    kind, which = request.args.get("kind", "movie"), request.args.get("list", "trending")
+    try:
+        page = max(1, min(int(request.args.get("page", 1)), 20))
+    except ValueError:
+        page = 1
+    if kind not in ("movie", "tv", "anime") or which not in ("trending", "popular", "new", "top"):
+        abort(400, "Bad request.")
+    try:
+        got = _discover_page(kind, which, page)
+    except TmdbFatal as ex:
+        abort(400, str(ex))
+    except RuntimeError as ex:
+        abort(502, str(ex))
+    items, plex = [dict(i) for i in got["items"]], True
+    try:
+        owned = _owner(*_plex_have())
+        for i in items:
+            i["owned"] = owned(i)
+    except RuntimeError:
+        plex = False
+    return jsonify(items=items, pages=got["pages"], page=page, plex=plex)
 
 
 # ---- pinned shows: shows you're following, re-checked fresh every few hours ----
