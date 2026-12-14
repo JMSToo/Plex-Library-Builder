@@ -817,6 +817,24 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 .item{display:flex;gap:10px;align-items:center;padding:10px 0;border-top:1px solid #232b3d;overflow-wrap:anywhere;margin:0}.item div,.item span{flex:1}
 .item input[type=checkbox]{flex:0 0 20px;width:20px;height:20px;padding:0}progress{width:100%}a{color:#4cc9f0}
 #upd{display:none;width:100%;margin-bottom:12px}
+@media (max-width:600px){
+body{-webkit-text-size-adjust:100%}
+main{padding:14px max(10px,env(safe-area-inset-right)) 60px max(10px,env(safe-area-inset-left))}
+section,details{padding:12px;border-radius:14px}
+summary{padding:6px 0}
+.row>select{flex:1 1 100%!important}
+.row>input{flex:1 1 150px}
+#wkind,#prole{order:-1}
+.row>label{flex:1 1 100%;min-width:0}
+input[type=file]{width:100%;max-width:100%;margin-top:6px;font-size:14px}
+.item:has(>button~button){flex-wrap:wrap}
+.item:has(>button~button)>div{flex:1 1 100%}
+#sortrow label{display:flex;align-items:center;gap:8px;flex:1 1 100%;margin:0}
+#sortrow select{flex:1}
+button{min-height:42px}
+button[style*="padding:2px 8px"]{padding:8px 12px!important;min-height:0}
+button[style*="min-width:34px"]{min-width:42px!important;padding:8px 6px!important;margin:3px 3px 3px 0!important}
+}
 </style></head><body><main>
 <button id="upd" onclick="doUpdate()">✨ Update available, click to install</button>
 <h1>Plex Library Builder</h1>
