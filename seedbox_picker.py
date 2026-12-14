@@ -1319,17 +1319,17 @@ def _owner(movies, shows):
     names = {k: {(_key(i["title"]), i["year"]) for i in v} for k, v in own.items()}
 
     def owned(c):
-        if c["id"] in ids[c["kind"]]:
+        if c["id"] and c["id"] in ids[c["kind"]]:
             return True
         # Plex items it couldn't match to TMDB: fall back on the same title in the same year (give or take one)
-        return any((_key(c["title"]), y) in names[c["kind"]] for y in (c["year"], (c["year"] or 0) - 1, (c["year"] or 0) + 1))
+        return any((_key(t), y) in names[c["kind"]] for t in [c["title"]] + list(c.get("alt") or [])
+                   for y in (c["year"], (c["year"] or 0) - 1, (c["year"] or 0) + 1))
     return owned
 
 
 def _discover_page(kind, which, page):
     today = _dt.date.today()
     ago = lambda days: (today - _dt.timedelta(days=days)).isoformat()
-    anime = {"with_genres": 16, "with_original_language": "ja"}
     if kind == "movie":
         path, params = {
             "trending": ("trending/movie/week", {}),
@@ -1338,15 +1338,13 @@ def _discover_page(kind, which, page):
                                        "primary_release_date.lte": today.isoformat(), "vote_count.gte": 10}),
             "top": ("movie/top_rated", {})}[which]
     else:
-        base = anime if kind == "anime" else {}
         path, params = {
-            "trending": ("trending/tv/week", {}) if kind == "tv" else ("discover/tv", dict(base, sort_by="popularity.desc")),
-            "popular": ("tv/popular", {}) if kind == "tv" else ("discover/tv", dict(base, sort_by="popularity.desc")),
-            "new": ("discover/tv", dict(base, sort_by="popularity.desc", **{"first_air_date.gte": ago(180),
-                                                                           "first_air_date.lte": today.isoformat()})),
-            "top": ("tv/top_rated", {}) if kind == "tv" else ("discover/tv", dict(base, sort_by="vote_average.desc",
-                                                                                  **{"vote_count.gte": 200}))}[which]
-    key = "movie" if kind == "movie" else "tv"
+            "trending": ("trending/tv/week", {}),
+            "popular": ("tv/popular", {}),
+            "new": ("discover/tv", {"sort_by": "popularity.desc", "first_air_date.gte": ago(180),
+                                    "first_air_date.lte": today.isoformat()}),
+            "top": ("tv/top_rated", {})}[which]
+    key = kind
 
     def fetch():
         d = tmdb_request(path, dict(params, page=page)) or {}
@@ -1362,6 +1360,72 @@ def _discover_page(kind, which, page):
     return _tmdb_cached(f"disc/{kind}/{which}/{page}/{today}", 3600, fetch)
 
 
+JIKAN_BASE = "https://api.jikan.moe/v4"  # free, keyless view of MyAnimeList
+ANIME_LISTS = ("airing", "new", "upcoming", "popular", "top")
+
+
+def jikan_get(path, params=None):
+    url = f"{JIKAN_BASE}/{path}?" + urllib.parse.urlencode(dict(params or {}, sfw="true"))
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "plex-library-builder"})
+            with urllib.request.urlopen(req, timeout=30, context=_ssl_context()) as r:
+                return json.loads(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as ex:
+            if ex.code in (429, 500, 502, 503, 504) and attempt < 2:
+                time.sleep(1.5 * (attempt + 1))  # Jikan allows about 3 requests a second
+                continue
+            raise RuntimeError(f"MyAnimeList (through Jikan) said {ex.code}. Try again in a minute.")
+        except OSError as ex:
+            if attempt < 2:
+                time.sleep(1)
+                continue
+            raise RuntimeError(f"Couldn't reach MyAnimeList ({ex}).")
+
+
+def _jikan_item(a):
+    if a.get("type") in ("Music", "CM", "PV") or str(a.get("rating") or "").startswith("Rx") or not a.get("mal_id"):
+        return None
+    title = a.get("title") or a.get("title_english") or ""
+    if not title:
+        return None
+    year = a.get("year") or ((((a.get("aired") or {}).get("prop") or {}).get("from") or {}).get("year"))
+    others = [a.get("title_english")] + [t.get("title") for t in a.get("titles") or []]
+    alt = []
+    for t in others:
+        if t and t != title and t not in alt:
+            alt.append(t)
+    return {"id": 0, "kind": "movie" if a.get("type") == "Movie" else "tv", "title": title, "alt": alt[:6], "year": year,
+            "rating": round(a.get("score") or 0, 1), "votes": a.get("scored_by") or 0, "members": a.get("members") or 0,
+            "overview": (a.get("synopsis") or "").replace("\n", " ")[:240]}
+
+
+def _discover_anime(which, page):
+    """Anime lists from MyAnimeList. It has no weekly 'trending', so 'airing' is its top-airing chart."""
+    def fetch():
+        if which in ("new", "upcoming"):  # a season isn't ranked by popularity, so rank the first few pages ourselves
+            items, seen = [], set()
+            for n in range(1, 5):
+                d = jikan_get("seasons/now" if which == "new" else "seasons/upcoming", {"page": n, "limit": 25})
+                for a in d.get("data") or []:
+                    i = _jikan_item(a)
+                    if i and a["mal_id"] not in seen:
+                        seen.add(a["mal_id"])
+                        items.append(i)
+                if not (d.get("pagination") or {}).get("has_next_page"):
+                    break
+                time.sleep(0.4)
+            return {"all": sorted(items, key=lambda i: -i["members"])}
+        flt = {"airing": "airing", "popular": "bypopularity"}.get(which)
+        d = jikan_get("top/anime", dict({"page": page, "limit": 20}, **({"filter": flt} if flt else {})))
+        return {"items": [i for i in map(_jikan_item, d.get("data") or []) if i],
+                "pages": min(int((d.get("pagination") or {}).get("last_visible_page") or 1), 20)}
+    got = _tmdb_cached(f"jikan/{which}/{page if which in ('airing', 'popular', 'top') else 0}/{_dt.date.today()}", 3600, fetch)
+    if "all" in got:
+        return {"items": got["all"][(page - 1) * 20:page * 20], "pages": max(1, -(-len(got["all"]) // 20))}
+    return got
+
+
 @app.get("/api/discover")
 def api_discover():
     kind, which = request.args.get("kind", "movie"), request.args.get("list", "trending")
@@ -1369,10 +1433,10 @@ def api_discover():
         page = max(1, min(int(request.args.get("page", 1)), 20))
     except ValueError:
         page = 1
-    if kind not in ("movie", "tv", "anime") or which not in ("trending", "popular", "new", "top"):
+    if which not in (ANIME_LISTS if kind == "anime" else ("trending", "popular", "new", "top")) or kind not in ("movie", "tv", "anime"):
         abort(400, "Bad request.")
     try:
-        got = _discover_page(kind, which, page)
+        got = _discover_anime(which, page) if kind == "anime" else _discover_page(kind, which, page)
     except TmdbFatal as ex:
         abort(400, str(ex))
     except RuntimeError as ex:
