@@ -1360,70 +1360,78 @@ def _discover_page(kind, which, page):
     return _tmdb_cached(f"disc/{kind}/{which}/{page}/{today}", 3600, fetch)
 
 
-JIKAN_BASE = "https://api.jikan.moe/v4"  # free, keyless view of MyAnimeList
-ANIME_LISTS = ("airing", "new", "upcoming", "popular", "top")
+ANILIST_URL = "https://graphql.anilist.co"  # free, keyless, and it has a real "trending this week" ranking
+ANIME_LISTS = ("trending", "new", "upcoming", "popular", "top")
+_ANILIST_QUERY = """query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $seasonYear: Int,
+  $status: MediaStatus, $minPop: Int) {
+  Page(page: $page, perPage: $perPage) {
+    pageInfo { lastPage hasNextPage }
+    media(type: ANIME, isAdult: false, format_in: [TV, TV_SHORT, MOVIE, OVA, ONA], sort: $sort, season: $season,
+          seasonYear: $seasonYear, status: $status, popularity_greater: $minPop) {
+      id idMal title { romaji english } synonyms format seasonYear startDate { year } averageScore popularity description(asHtml: false)
+    }
+  }
+}"""
 
 
-def jikan_get(path, params=None):
-    url = f"{JIKAN_BASE}/{path}?" + urllib.parse.urlencode(dict(params or {}, sfw="true"))
-    for attempt in range(3):
+def anilist_get(variables):
+    body = json.dumps({"query": _ANILIST_QUERY, "variables": variables}).encode()
+    for attempt in range(2):
         try:
-            req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": "plex-library-builder"})
-            with urllib.request.urlopen(req, timeout=30, context=_ssl_context()) as r:
+            req = urllib.request.Request(ANILIST_URL, data=body, headers={
+                "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "plex-library-builder"})
+            with urllib.request.urlopen(req, timeout=12, context=_ssl_context()) as r:
                 return json.loads(r.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as ex:
-            if ex.code in (429, 500, 502, 503, 504) and attempt < 2:
-                time.sleep(1.5 * (attempt + 1))  # Jikan allows about 3 requests a second
+            if ex.code == 429 and attempt == 0:
+                try:
+                    wait = int(ex.headers.get("Retry-After") or 3)
+                except ValueError:
+                    wait = 3
+                time.sleep(min(wait, 8))
                 continue
-            raise RuntimeError(f"MyAnimeList (through Jikan) said {ex.code}. Try again in a minute.")
+            raise RuntimeError(f"AniList said {ex.code}. Try again in a minute.")
         except OSError as ex:
-            if attempt < 2:
+            if attempt == 0:
                 time.sleep(1)
                 continue
-            raise RuntimeError(f"Couldn't reach MyAnimeList ({ex}).")
+            raise RuntimeError(f"Couldn't reach AniList ({ex}).")
 
 
-def _jikan_item(a):
-    if a.get("type") in ("Music", "CM", "PV") or str(a.get("rating") or "").startswith("Rx") or not a.get("mal_id"):
+def _anilist_item(m):
+    title = (m.get("title") or {}).get("romaji") or (m.get("title") or {}).get("english") or ""
+    if not m.get("id") or not title:
         return None
-    title = a.get("title") or a.get("title_english") or ""
-    if not title:
-        return None
-    year = a.get("year") or ((((a.get("aired") or {}).get("prop") or {}).get("from") or {}).get("year"))
-    others = [a.get("title_english")] + [t.get("title") for t in a.get("titles") or []]
     alt = []
-    for t in others:
+    for t in [(m.get("title") or {}).get("english")] + list(m.get("synonyms") or []):
         if t and t != title and t not in alt:
             alt.append(t)
-    return {"id": 0, "kind": "movie" if a.get("type") == "Movie" else "tv", "title": title, "alt": alt[:6], "year": year,
-            "rating": round(a.get("score") or 0, 1), "votes": a.get("scored_by") or 0, "members": a.get("members") or 0,
-            "overview": (a.get("synopsis") or "").replace("\n", " ")[:240]}
+    text = _re.sub(r"<[^>]+>", " ", (m.get("description") or "").replace("<br>", " "))
+    return {"id": 0, "kind": "movie" if m.get("format") == "MOVIE" else "tv", "title": title, "alt": alt[:6],
+            "year": m.get("seasonYear") or (m.get("startDate") or {}).get("year"),
+            "rating": round((m.get("averageScore") or 0) / 10, 1), "votes": m.get("popularity") or 0,
+            "overview": _re.sub(r"\s+", " ", text).strip()[:240]}
 
 
 def _discover_anime(which, page):
-    """Anime lists from MyAnimeList. It has no weekly 'trending', so 'airing' is its top-airing chart."""
+    """Anime lists from AniList, which ranks 'trending' by what people are tracking this week."""
+    today = _dt.date.today()
+    season = ("WINTER", "SPRING", "SUMMER", "FALL")[(today.month - 1) // 3]
+    variables = {"page": page, "perPage": 20, **{
+        "trending": {"sort": ["TRENDING_DESC"]},
+        "new": {"sort": ["POPULARITY_DESC"], "season": season, "seasonYear": today.year},
+        "upcoming": {"sort": ["POPULARITY_DESC"], "status": "NOT_YET_RELEASED"},
+        "popular": {"sort": ["POPULARITY_DESC"]},
+        "top": {"sort": ["SCORE_DESC"], "minPop": 20000}}[which]}
+
     def fetch():
-        if which in ("new", "upcoming"):  # a season isn't ranked by popularity, so rank the first few pages ourselves
-            items, seen = [], set()
-            for n in range(1, 5):
-                d = jikan_get("seasons/now" if which == "new" else "seasons/upcoming", {"page": n, "limit": 25})
-                for a in d.get("data") or []:
-                    i = _jikan_item(a)
-                    if i and a["mal_id"] not in seen:
-                        seen.add(a["mal_id"])
-                        items.append(i)
-                if not (d.get("pagination") or {}).get("has_next_page"):
-                    break
-                time.sleep(0.4)
-            return {"all": sorted(items, key=lambda i: -i["members"])}
-        flt = {"airing": "airing", "popular": "bypopularity"}.get(which)
-        d = jikan_get("top/anime", dict({"page": page, "limit": 20}, **({"filter": flt} if flt else {})))
-        return {"items": [i for i in map(_jikan_item, d.get("data") or []) if i],
-                "pages": min(int((d.get("pagination") or {}).get("last_visible_page") or 1), 20)}
-    got = _tmdb_cached(f"jikan/{which}/{page if which in ('airing', 'popular', 'top') else 0}/{_dt.date.today()}", 3600, fetch)
-    if "all" in got:
-        return {"items": got["all"][(page - 1) * 20:page * 20], "pages": max(1, -(-len(got["all"]) // 20))}
-    return got
+        d = anilist_get(variables)
+        if d.get("errors"):
+            raise RuntimeError("AniList said: " + str((d["errors"][0] or {}).get("message") or "error"))
+        pg = (d.get("data") or {}).get("Page") or {}
+        return {"items": [i for i in map(_anilist_item, pg.get("media") or []) if i],
+                "pages": min(int((pg.get("pageInfo") or {}).get("lastPage") or 1), 20)}
+    return _tmdb_cached(f"anilist/{which}/{page}/{today}", 3600, fetch)
 
 
 @app.get("/api/discover")

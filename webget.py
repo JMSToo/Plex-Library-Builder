@@ -851,7 +851,7 @@ button.sec{background:#253047;color:#e8ecf4;font-weight:500}
 <div id="wsum" class="mut"></div><div id="wres"></div></details>
 
 <details id="disc"><summary>🔥 What's popular</summary>
-<div class="mut" style="margin-top:8px">Trending and new movies and shows from TMDB (uses your TMDB key from ⚙ Settings) and anime from MyAnimeList (no key needed), with the ones you already have marked.</div>
+<div class="mut" style="margin-top:8px">Trending and new movies and shows from TMDB (uses your TMDB key from ⚙ Settings) and anime from AniList (no key needed), with the ones you already have marked.</div>
 <div class="row"><select id="dkind" style="flex:0 0 auto" onchange="discoLists();discoLoad(false)"><option value="movie">Movies</option><option value="tv">TV shows</option><option value="anime">Anime</option></select>
 <select id="dlist" style="flex:0 0 auto" onchange="discoLoad(false)"></select></div>
 <label class="mut" style="display:block;margin:6px 0"><input type="checkbox" id="dhide" checked onchange="discoShow()"> Hide ones I already have</label>
@@ -1050,7 +1050,7 @@ async function pinRefresh(){try{await api("/api/pinned/refresh",{});pinLoad()}ca
 async function pinSet(key,title,pin){try{await api("/api/scan/pin",{key,title,pin});pinLoad();if(scanData)scanTick()}catch(e){alert(e.message)}}
 async function pinAll(){for(const x of scanData.items)if(x.airing&&!x.pinned)await api("/api/scan/pin",{key:x.key,title:x.title,pin:true});pinLoad();scanTick()}
 let disco={items:[],page:0,pages:0,plex:true,busy:false};
-function discoLists(){const k=$("dkind").value,o=k=="anime"?[["airing","Top airing now"],["new","This season"],["upcoming","Coming soon"],["popular","Most popular ever"],["top","Top rated"]]:
+function discoLists(){const k=$("dkind").value,o=k=="anime"?[["trending","Trending this week"],["new","This season"],["upcoming","Coming soon"],["popular","Most popular ever"],["top","Top rated"]]:
     [["trending","Trending this week"],["popular","Popular right now"],["new",k=="movie"?"New releases (last 3 months)":"New (last 6 months)"],["top","Top rated"]];
   const cur=$("dlist").value;$("dlist").innerHTML=o.map(x=>`<option value="${x[0]}">${x[1]}</option>`).join("");if(o.some(x=>x[0]==cur))$("dlist").value=cur}
 async function discoLoad(more){if(disco.busy)return;disco.busy=true;
@@ -1059,7 +1059,7 @@ async function discoLoad(more){if(disco.busy)return;disco.busy=true;
     do{const d=await api("/api/discover?"+new URLSearchParams({kind:$("dkind").value,list:$("dlist").value,page:disco.page+1}));
       disco.items=disco.items.concat(d.items);disco.page=d.page;disco.pages=d.pages;disco.plex=d.plex;tries++}
     while($("dhide").checked&&disco.plex&&disco.page<disco.pages&&tries<4&&disco.items.filter(x=>!x.owned).length<12);
-    discoShow()}catch(e){$("dres").textContent=e.message}
+    discoShow()}catch(e){$("dres").innerHTML=esc(e.message)+' <button class="sec" onclick="discoLoad(false)">Try again</button>'}
   disco.busy=false}
 function discoShow(){const hide=$("dhide").checked&&disco.plex,rows=disco.items.map((x,i)=>[x,i]).filter(r=>!(hide&&r[0].owned));
   $("dhide").parentElement.style.display=disco.plex?"block":"none";

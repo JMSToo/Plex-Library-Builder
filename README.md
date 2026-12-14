@@ -72,9 +72,9 @@ your qBittorrent username and password.
   episode. **Pin** a show (or pin all the airing ones at once) and it moves to a **Pinned shows** list that
   is re-checked with fresh data every 6 hours while the app is running, or any time you press Check now.
 - **What's popular:** browse trending, popular, new and top-rated movies and TV shows from TMDB (uses your
-  TMDB key), and anime from MyAnimeList (no key needed): top airing now, this season, coming soon, most
-  popular and top rated. MyAnimeList has no weekly "trending" chart, so top airing is the closest. Ones you
-  already have in Plex are hidden (or marked, if you untick the box), and **Find** searches for the rest.
+  TMDB key), and anime from AniList (no key needed): trending this week, this season, coming soon, most
+  popular and top rated. Ones you already have in Plex are hidden (or marked, if you untick the box), and
+  **Find** searches for the rest. If a list fails to load, press Try again.
 - **Search by person:** in the same section, type an actor's or director's name, pick Actor or Director,
   and it lists their movies and shows that you don't have. Little-known titles are hidden by default, and
   one-off guest spots and talk-show appearances are left out. Uses the same TMDB key.
